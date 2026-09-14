@@ -42,6 +42,10 @@ MEGA_PROTOCOLS_JSON="${MEGA_PROTOCOLS_JSON:-[\"HTTP\"]}"
 [[ -n "${MEGA_API_CASE_LIST_PATH:-}" ]] || MEGA_API_CASE_LIST_PATH='/api/case/page'
 [[ -n "${MEGA_API_CASE_GET_PATH:-}" ]] || MEGA_API_CASE_GET_PATH='/api/case/get-detail/{id}'
 [[ -n "${MEGA_API_CASE_CREATE_PATH:-}" ]] || MEGA_API_CASE_CREATE_PATH='/api/case/add'
+[[ -n "${MEGA_DEMAND_LIST_PATH:-}" ]] || MEGA_DEMAND_LIST_PATH='/case/demand/page'
+[[ -n "${MEGA_DEMAND_GET_PATH:-}" ]] || MEGA_DEMAND_GET_PATH='/case/demand/detail/{id}'
+[[ -n "${MEGA_DEMAND_CREATE_PATH:-}" ]] || MEGA_DEMAND_CREATE_PATH='/case/demand/add'
+[[ -n "${MEGA_DEMAND_DETAIL_PAGE_PATH:-}" ]] || MEGA_DEMAND_DETAIL_PAGE_PATH='/case/demand/detail/page'
 
 die() { echo "错误: $*" >&2; exit 1; }
 
@@ -199,6 +203,12 @@ resource_paths() {
     case-review-user)
       echo "$MEGA_CASE_REVIEW_USER_OPTION_PATH||"
       ;;
+    demand)
+      echo "$MEGA_DEMAND_LIST_PATH|$MEGA_DEMAND_GET_PATH|$MEGA_DEMAND_CREATE_PATH"
+      ;;
+    demand-detail)
+      echo "$MEGA_DEMAND_DETAIL_PAGE_PATH||"
+      ;;
     api)
       echo "$MEGA_API_DEFINITION_LIST_PATH|$MEGA_API_DEFINITION_GET_PATH|$MEGA_API_DEFINITION_CREATE_PATH"
       ;;
@@ -241,6 +251,8 @@ ms — Mega CLI
   case-review-detail
   case-review-module
   case-review-user
+  demand
+  demand-detail
   api
   api-case
 
@@ -270,6 +282,10 @@ ms — Mega CLI
   ms case-review-detail list '{"projectId":"<your-project-id>","reviewId":"<review-id>","viewStatusFlag":false}'
   ms case-review-module list <your-project-id>
   ms case-review-user list <your-project-id>
+  ms demand list 关键词或JSON
+  ms demand get <demand-id>
+  ms demand create '{"name":"...","moduleId":"root","demandAssociateCaseRequest":{...}}'
+  ms demand-detail list <demand-id>
   # 注意: 请将 <your-project-id> 和 <review-id> 替换为实际的值，避免使用硬编码的示例值
   ms functional-case get fc-123
   ms functional-case create '{"name":"登录用例"}'
@@ -387,6 +403,24 @@ case "$action" in
       project_id="${arg:-$MEGA_PROJECT_ID}"
       [[ -n "$project_id" ]] || die "case-review-user list 需要 projectId"
       request GET "$(path_fill "$MEGA_CASE_REVIEW_USER_OPTION_PATH" "$project_id")"
+    elif [[ "$resource" == "demand-detail" ]]; then
+      if [[ -n "$arg" && "$arg" == \{* ]]; then
+        body="$(normalize_json_with_defaults "$resource" "$arg")"
+      else
+        [[ -n "$arg" ]] || die "demand-detail list 需要 demandId 或 JSON"
+        body="$(python - "$arg" "$MEGA_PROJECT_ID" "$MEGA_ORGANIZATION_ID" <<'PY'
+import json,sys
+demand_id, project_id, org_id = sys.argv[1:4]
+payload = {"current": 1, "pageSize": 20, "demandId": demand_id}
+if project_id:
+    payload["projectId"] = project_id
+if org_id:
+    payload["organizationId"] = org_id
+print(json.dumps(payload, ensure_ascii=False))
+PY
+)"
+      fi
+      request POST "$MEGA_DEMAND_DETAIL_PAGE_PATH" "$body"
     else
       if [[ -n "$arg" && "$arg" == \{* ]]; then
         body="$(normalize_json_with_defaults "$resource" "$arg")"

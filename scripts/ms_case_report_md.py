@@ -6,6 +6,9 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 
+sys.path.insert(0, str(SCRIPT_DIR))
+from case_fields import PREFIX_PC, strip_prefix  # noqa: E402
+
 
 def die(msg: str):
     print(msg, file=sys.stderr)
@@ -47,9 +50,11 @@ def md_lines(report: dict):
     lines.append(f"- 关联需求数：{s.get('demandCount', 0)}")
     lines.append('')
 
-    if d.get('prerequisite'):
+    # 剔除平台历史数据中可能残留的 pc: 前缀，避免随报告回流到需求文档
+    prerequisite = strip_prefix(d.get('prerequisite'), PREFIX_PC)
+    if prerequisite:
         lines.append('## 前置条件')
-        lines.append(d['prerequisite'])
+        lines.append(prerequisite)
         lines.append('')
 
     if d.get('description'):

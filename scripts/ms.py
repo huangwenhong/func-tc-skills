@@ -45,6 +45,12 @@ CASE_REVIEW_DETAIL_PAGE_PATH = os.environ.get('MEGA_CASE_REVIEW_DETAIL_PAGE_PATH
 CASE_REVIEW_MODULE_TREE_PATH = os.environ.get('MEGA_CASE_REVIEW_MODULE_TREE_PATH', '/case/review/module/tree/{projectId}')
 CASE_REVIEW_USER_OPTION_PATH = os.environ.get('MEGA_CASE_REVIEW_USER_OPTION_PATH', '/case/review/user-option/{projectId}')
 
+DEMAND_LIST_PATH = os.environ.get('MEGA_DEMAND_LIST_PATH', '/case/demand/page')
+DEMAND_GET_PATH = os.environ.get('MEGA_DEMAND_GET_PATH', '/case/demand/detail/{id}')
+DEMAND_CREATE_PATH = os.environ.get('MEGA_DEMAND_CREATE_PATH', '/case/demand/add')
+DEMAND_DETAIL_PAGE_PATH = os.environ.get('MEGA_DEMAND_DETAIL_PAGE_PATH', '/case/demand/detail/page')
+
+
 PATHS = {
     'organization': {'list': ORGANIZATION_LIST_PATH, 'get': '', 'create': ''},
     'project': {'list': PROJECT_LIST_PATH, 'get': '', 'create': ''},
@@ -78,6 +84,16 @@ PATHS = {
     },
     'case-review-user': {
         'list': CASE_REVIEW_USER_OPTION_PATH,
+        'get': '',
+        'create': '',
+    },
+    'demand': {
+        'list': DEMAND_LIST_PATH,
+        'get': DEMAND_GET_PATH,
+        'create': DEMAND_CREATE_PATH,
+    },
+    'demand-detail': {
+        'list': DEMAND_DETAIL_PAGE_PATH,
         'get': '',
         'create': '',
     },
@@ -203,6 +219,8 @@ def usage():
   case-review-detail
   case-review-module
   case-review-user
+  demand
+  demand-detail
   api
   api-case
 
@@ -227,6 +245,11 @@ def usage():
   ms case-review-detail list '{"projectId":"<your-project-id>","reviewId":"<review-id>","viewStatusFlag":false}'
   ms case-review-module list <your-project-id>
   ms case-review-user list <your-project-id>
+  ms demand list 关键词或JSON
+  ms demand get <demand-id>
+  ms demand create '{"name":"...","moduleId":"root","demandAssociateCaseRequest":{...}}'
+  ms demand-detail list <demand-id>
+  ms demand-detail list '{"projectId":"<your-project-id>","demandId":"<demand-id>"}'
   # 注意: 请将 <your-project-id> 和 <review-id> 替换为实际的值，避免使用硬编码的示例值
 ''')
 
@@ -299,6 +322,15 @@ def main():
             if not project_id:
                 die('case-review-user list 需要 projectId')
             do_request('GET', CASE_REVIEW_USER_OPTION_PATH.replace('{projectId}', project_id))
+        elif resource == 'demand-detail':
+            if arg.startswith('{'):
+                body = normalize_payload(resource, arg)
+            else:
+                body = default_list_payload(resource, '')
+                if not arg:
+                    die('demand-detail list 需要 demandId 或 JSON')
+                body['demandId'] = arg
+            do_request('POST', DEMAND_DETAIL_PAGE_PATH, body)
         else:
             body = normalize_payload(resource, arg) if arg.startswith('{') else default_list_payload(resource, arg)
             do_request('POST', PATHS[resource]['list'], body)

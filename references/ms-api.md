@@ -138,7 +138,76 @@ references/ai-api-bundle-prompt.md
 
 可以得到“某个评审单里有哪些用例、每条用例当前评审状态”。
 
-## 9. 当前限制
+## 9. 需求管理接口（demand）
+
+- `POST /case/demand/page` — 需求分页列表（支持 `keyword / projectId / organizationId`）
+- `GET /case/demand/detail/{id}` — 需求详情
+- `POST /case/demand/detail/page` — 需求关联的用例分页列表（必传 `demandId`）
+- `POST /case/demand/add` — 创建需求并关联用例，传参结构：
+
+```json
+{
+    "projectId": "<项目ID>",
+    "name": "<版本号，如 v2.4.0>",
+    "moduleId": "root",
+    "description": "",
+    "demandAssociateCaseRequest": {
+        "excludeIds": [],
+        "selectIds": ["<用例ID>", "<用例ID>"],
+        "selectAll": false,
+        "moduleIds": [],
+        "refId": "",
+        "sourceType": "FUNCTIONAL",
+        "projectId": "<项目ID>",
+        "totalCount": "<用例列表查询总数>",
+        "condition": {
+            "keyword": "",
+            "filter": {},
+            "viewId": "",
+            "combineSearch": {
+                "searchMode": "AND",
+                "conditions": []
+            }
+        }
+    }
+}
+```
+
+关键字段说明：
+
+| 字段 | 说明 |
+|---|---|
+| `name` | 需求名称，**传版本号**（如 `v2.4.0`） |
+| `moduleId` | 需求模块，顶层用 `root` |
+| `demandAssociateCaseRequest.selectIds` | 要关联的**用例ID列表**（功能用例） |
+| `demandAssociateCaseRequest.selectAll` | 是否全选（与 `condition` 筛选条件配合使用） |
+| `demandAssociateCaseRequest.sourceType` | 用例来源，功能用例为 `FUNCTIONAL` |
+| `demandAssociateCaseRequest.totalCount` | **用例列表查询总数**（`/functional/case/page` 的 `$.data.total`），不是 `selectIds` 条数 |
+| `demandAssociateCaseRequest.projectId` | 与外层 `projectId` 相同，需重复传 |
+| `demandAssociateCaseRequest.condition` | 全选模式下的筛选条件，按 `selectIds` 关联时可全部留空 |
+
+CLI 用法：
+
+```bash
+./scripts/ms.sh demand create '<上述JSON>'
+./scripts/ms.sh demand list
+./scripts/ms.sh demand get <demand-id>
+./scripts/ms.sh demand-detail list <demand-id>
+```
+
+> `name` 传版本号；`totalCount` 传用例列表查询总数（如 selectIds 10 条、列表总数 73 时传 73）。
+
+> `ms.py demand create` 会自动注入 `projectId`/`organizationId`（未显式传时）。
+> 用例ID获取方式：`/functional/case/add` 上传成功响应的 `$.data.id` 即用例ID（已确认，`ms_case_import.py` 上传后自动写入 `*_case_ids.json`）；也可用 `functional-case list` 查询。
+
+推荐用封装脚本（直接创建，不做名称查重）：
+
+```bash
+# 用例ID来自 ms_case_import.py 上传后生成的 *_case_ids.json
+python scripts/ms_demand_create.py <projectId> <版本号> --case-ids-file <version>/docs/tmp/tmp_import_case_ids.json
+```
+
+## 10. 当前限制
 
 - 更细粒度 JSONPath 断言仍建议由 AI 增强阶段补充
 - 当前本地生成仍以稳定、可落库为优先

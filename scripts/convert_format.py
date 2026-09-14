@@ -1,38 +1,53 @@
 #!/usr/bin/env python3
-"""Convert generate-test-cases JSON to Mega import format."""
-import json, re, sys
+"""Convert generate-test-cases JSON to Mega import format.
+
+输出字段：id / level / module / title / precondition / steps / expected / remark / tags
+语义前缀（tc: pc: rc: tag:）由 case_fields 幂等剥离，上游 JSON 应填纯文本。
+若要以 XMind 用例文档为准解析，请改用 xmind_to_ms.py，两者输出格式一致。
+"""
+import json, sys
 from pathlib import Path
 
-def convert_priority(p):
-    """P1->P0, P2->P1, P3->P2, P4->P3"""
-    m = {'P1': 'P0', 'P2': 'P1', 'P3': 'P2', 'P4': 'P3'}
-    return m.get(p, 'P2')
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from case_fields import (  # noqa: E402
+    convert_priority,
+    find_bad_prefixes,
+    normalize_field,
+    parse_tags,
+    step_parts,
+    strip_num,
+)
 
-def strip_num(text):
-    """Remove leading numbering like '1. ' or '2. '"""
-    return re.sub(r'^\d+\.\s*', '', text.strip())
+
+def join_module(value):
+    """模块数组用 / 连接；兼容直接写成字符串的情况"""
+    if isinstance(value, str):
+        return value.strip('/')
+    return '/'.join(str(m).strip() for m in (value or []) if str(m).strip())
+
 
 def convert(source_path, output_path):
     data = json.loads(Path(source_path).read_text(encoding='utf-8'))
     results = []
     for i, case in enumerate(data, 1):
-        module = '/'.join(case.get('模块', []))
-        title = case.get('用例标题', '')
-        level = convert_priority(case.get('优先级', 'P2'))
-        precondition = case.get('前置条件', '') or ''
-        if precondition.startswith('pc:'):
-            precondition = precondition[3:].strip()
-        steps_raw = case.get('步骤', [])
-        steps = [strip_num(s.get('操作', '')) for s in steps_raw]
-        expected = [strip_num(s.get('预期', '')) for s in steps_raw]
+        title = normalize_field(case, '用例标题')
+        for field, prefix in find_bad_prefixes(case):
+            print(f'warning: 第 {i} 条用例「{title}」的「{field}」字段值带了 {prefix} 前缀，已自动剥离',
+                  file=sys.stderr)
+
+        parts = [step_parts(s) for s in (case.get('步骤') or [])]
+        steps = [strip_num(action) for action, _ in parts]
+        expected = [strip_num(exp) for _, exp in parts]
         results.append({
             'id': f'TC{i:03d}',
-            'level': level,
-            'module': module,
+            'level': convert_priority(case.get('优先级', 'P2')),
+            'module': join_module(case.get('模块')),
             'title': title,
-            'precondition': precondition,
+            'precondition': normalize_field(case, '前置条件'),
             'steps': steps,
             'expected': expected,
+            'remark': normalize_field(case, '备注'),
+            'tags': parse_tags(case.get('标签')),
         })
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     Path(output_path).write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding='utf-8')

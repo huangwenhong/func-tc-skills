@@ -3,6 +3,8 @@
 """
 XMind 功能点大纲 → Markdown 转换器（通用）
 支持 content.json（新版 XMind）和 content.xml（旧版）
+节点标题中重复的语义前缀（如 "pc: pc: xxx"）会被折叠为单个，
+避免历史脏数据随 XMind 回流到需求文档。
 用法: python scripts/xmind_to_md.py <xmind路径> [--output <输出路径>]
 """
 
@@ -12,6 +14,9 @@ import sys
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from case_fields import dedupe_prefix  # noqa: E402
 
 MAX_HEADING_DEPTH = 4  # 最多渲染到 H4，更深用缩进列表
 
@@ -52,7 +57,7 @@ def _walk_json_children(attached: list) -> list:
         # 跳过 XMind 自动生成的摘要/边界等元节点
         if title in ('', 'summaries', 'boundary'):
             continue
-        result.append({'title': title, 'children': children})
+        result.append({'title': dedupe_prefix(title), 'children': children})
     return result
 
 
@@ -86,7 +91,7 @@ def _walk_xml_children(topic, ns: dict) -> list:
         title_el = child.find('x:title', ns)
         title = title_el.text.strip() if title_el is not None and title_el.text else ''
         sub_children = _walk_xml_children(child, ns)
-        result.append({'title': title, 'children': sub_children})
+        result.append({'title': dedupe_prefix(title), 'children': sub_children})
 
     return result
 

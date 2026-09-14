@@ -65,7 +65,8 @@ requirements/
 | 解析需求 | 识别模块、需求、规则 | 确认摘要 |
 | 质量预审 | 检查覆盖率和优先级分布 | 有问题时询问 |
 | 生成文档 | 输出 JSON + XMind | 自动 |
-| 上传确认 | 询问是否上传到测试平台 | 选择是/否 |
+| 上传确认 | 展示目标项目，提醒上传去向后询问 | 确认/更换项目/跳过 |
+| 需求关联 | 上传后询问是否创建版本同名需求并关联用例 | 选择是/否 |
 
 ### 第三步：获取结果
 
@@ -118,11 +119,13 @@ skill目录/
 │   ├── generate_xmind.py      # JSON → XMind
 │   ├── generate_excel.py      # JSON → Excel
 │   ├── xmind_to_md.py         # XMind 需求 → Markdown
+│   ├── xmind_to_ms.py         # XMind 用例 → Mega 导入格式
 │   ├── memory_manager.py      # 记忆管理
-│   ├── convert_format.py      # 格式转换
+│   ├── convert_format.py      # JSON → Mega 导入格式（备选）
 │   ├── ms.py                  # Mega CLI
 │   ├── ms.sh                  # Mega CLI (Shell)
-│   ├── ms_case_import.py      # 用例导入
+│   ├── ms_case_import.py      # 用例导入（成功后记录用例ID）
+│   ├── ms_demand_create.py    # 创建需求（迭代）并关联用例
 │   ├── ms_auto_upload.py      # 自动上传定位
 │   ├── ms_batch.py            # 批量写入
 │   ├── ms_generate.py         # AI 草稿生成
@@ -164,7 +167,7 @@ skill目录/
 
 ## 反馈与学习
 
-生成后可以直接提出修改意见，工具自动学习：
+生成后可以直接提出修改意见（工具自动学习），也可以直接在 XMind 中手动调整用例——上传以最终 XMind 为准：
 
 | 你说的 | 工具做的 |
 |--------|---------|
@@ -203,14 +206,31 @@ python scripts/ms.py case-report-md <projectId> <caseId>
 ### 上传用例
 
 ```bash
-# 自动定位最新未上传文件
+# 自动定位最新未上传文件（跨所有版本目录 <version>/docs/tmp/，并兼容旧的项目根 tmp/）
 python scripts/ms_auto_upload.py
 
-# 指定文件
-python scripts/ms_auto_upload.py --file cases_20260609160000.json
+# 只在指定版本内定位
+python scripts/ms_auto_upload.py --version v2.3.6
 
-# 标记已上传
-python scripts/ms_auto_upload.py --mark-uploaded cases_20260609160000.json
+# 指定文件（纯文件名跨版本查找；带版本路径直接定位）
+python scripts/ms_auto_upload.py --file cases_20260609160000.json
+python scripts/ms_auto_upload.py --file v2.3.6/docs/tmp/cases_20260609160000.json
+
+# 以 XMind 用例文档为准解析为 Mega 导入格式（编写完用例后执行）
+python scripts/xmind_to_ms.py <version>/test-docs/testcases_<时间戳>.xmind <version>/docs/tmp/tmp_import.json
+
+# 导入到 Mega
+python scripts/ms_case_import.py <projectId> <templateId> <version>/docs/tmp/tmp_import.json
+
+# 标记已上传（写入所属版本的 <version>/.upload_cache.json，缓存按版本隔离）
+python scripts/ms_auto_upload.py --mark-uploaded <version>/docs/tmp/cases_<时间戳>.json
+```
+
+上传成功后，用例ID（取自响应的 `$.data.id`）自动记录到 `tmp_import_case_ids.json`，随后询问是否创建版本同名需求并关联用例：
+
+```bash
+# 创建需求并关联用例（不做名称查重）
+python scripts/ms_demand_create.py <projectId> <版本号> --case-ids-file <version>/docs/tmp/tmp_import_case_ids.json
 ```
 
 ### 评审与缺陷查询
@@ -224,6 +244,18 @@ python scripts/ms.py case-report-md <projectId> <caseId>
 
 # 评审单详情
 python scripts/ms.py case-review-detail list '{"projectId":"...","reviewId":"...","viewStatusFlag":false}'
+```
+
+### 需求（迭代）管理
+
+```bash
+# 需求列表 / 详情 / 关联的用例
+python scripts/ms.py demand list 关键词
+python scripts/ms.py demand get <demandId>
+python scripts/ms.py demand-detail list <demandId>
+
+# 创建需求并关联用例（传参结构见 references/ms-api.md 第9节）
+python scripts/ms.py demand create '<JSON>'
 ```
 
 ---

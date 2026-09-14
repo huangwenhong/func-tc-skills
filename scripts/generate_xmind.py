@@ -32,6 +32,10 @@ XMind 测试用例生成器
   }
 ]
 
+注意：tc:/pc:/rc:/tag: 前缀由本脚本统一添加，JSON 字段值一律填纯文本。
+若字段值误带了同类前缀（如 "前置条件": "pc: 已登录"），脚本会幂等剥离并告警，
+不会渲染成 "pc: pc: 已登录"。
+
 依赖：无额外依赖（使用标准库）
 """
 
@@ -44,6 +48,18 @@ import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
 from xml.etree.ElementTree import Element, SubElement
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from case_fields import (  # noqa: E402
+    PREFIX_PC,
+    PREFIX_RC,
+    PREFIX_TAG,
+    PREFIX_TC,
+    find_bad_prefixes,
+    normalize_field,
+    split_tags,
+    step_parts,
+)
 
 
 # ── ID 生成 ──────────────────────────────────────────────────────────────────
@@ -125,30 +141,31 @@ def _build_module_path(root_topic: Element, module_path: list) -> Element:
 
 
 def _build_test_case(parent: Element, case: dict):
-    """在 parent 下构建单条测试用例节点及其子节点"""
-    title = case.get("用例标题", "").strip()
+    """在 parent 下构建单条测试用例节点及其子节点
+
+    tc/pc/rc/tag 前缀统一在此处添加，字段值中误写的同类前缀会先被幂等剥离。
+    """
+    title = normalize_field(case, "用例标题")
     if not title:
         return
 
     priority = str(case.get("优先级") or "").strip().upper()
     # 生成用例节点标题：有优先级时用 tc-p1: 前缀，否则用 tc:
     if priority in ("P1", "P2", "P3", "P4"):
-        tc_title = f"tc-{priority}: {title}"
+        tc_title = f"{PREFIX_TC}-{priority}: {title}"
     else:
-        tc_title = f"tc: {title}"
+        tc_title = f"{PREFIX_TC}: {title}"
 
     tc_node = _make_topic(parent, tc_title)
 
     # pc: 前置条件（非必填）
-    precondition = str(case.get("前置条件") or "").strip()
+    precondition = normalize_field(case, "前置条件")
     if precondition:
-        _make_topic(tc_node, f"pc: {precondition}")
+        _make_topic(tc_node, f"{PREFIX_PC}: {precondition}")
 
-    # 步骤 + 预期结果
-    steps = case.get("步骤") or []
-    for step in steps:
-        action = str(step.get("操作") or step.get("步骤") or "").strip()
-        expected = str(step.get("预期") or step.get("预期结果") or "").strip()
+    # 步骤 + 预期结果（兼容字段别名与字符串写法的步骤）
+    for step in case.get("步骤") or []:
+        action, expected = step_parts(step)
         if not action:
             continue
         step_node = _make_topic(tc_node, action)
@@ -156,14 +173,25 @@ def _build_test_case(parent: Element, case: dict):
             _make_topic(step_node, expected)
 
     # rc: 备注（非必填）
-    remark = str(case.get("备注") or "").strip()
+    remark = normalize_field(case, "备注")
     if remark:
-        _make_topic(tc_node, f"rc: {remark}")
+        _make_topic(tc_node, f"{PREFIX_RC}: {remark}")
 
-    # tag: 标签（非必填）
-    tag = str(case.get("标签") or "").strip()
-    if tag:
-        _make_topic(tc_node, f"tag:{tag}")
+    # tag: 标签（非必填），归一化为去重后的逗号分隔
+    tags = split_tags(case.get("标签"))
+    if tags:
+        _make_topic(tc_node, f"{PREFIX_TAG}:" + ",".join(tags))
+
+
+def _warn_bad_prefixes(cases: list):
+    """字段值误带语义前缀时告警：脚本会自动剥离，但上游 JSON 应填纯文本"""
+    for idx, case in enumerate(cases, 1):
+        for field, prefix in find_bad_prefixes(case):
+            print(
+                f"warning: 第 {idx} 条用例「{normalize_field(case, '用例标题')}」的"
+                f"「{field}」字段值带了 {prefix} 前缀，已自动剥离（JSON 中应填纯文本）",
+                file=sys.stderr,
+            )
 
 
 def build_xmind_content(cases: list, root_title: str = "测试用例") -> bytes:
@@ -189,6 +217,8 @@ def build_xmind_content(cases: list, root_title: str = "测试用例") -> bytes:
     })
     SubElement(root_topic, "title").text = root_title
     SubElement(sheet, "title").text = "Sheet 1"
+
+    _warn_bad_prefixes(cases)
 
     # 按模块路径分组写入用例
     for case in cases:

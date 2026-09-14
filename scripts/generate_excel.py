@@ -18,6 +18,9 @@ except ImportError:
     print("错误：请先安装 openpyxl: pip install openpyxl", file=sys.stderr)
     sys.exit(1)
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from case_fields import normalize_case  # noqa: E402
+
 DEFAULT_COLUMNS = ['用例编号', '模块名称', '用例标题', '优先级', '关联需求ID',
                    '设计方法', '前置条件', '测试步骤', '预期结果', '实际结果',
                    '是否通过', '回归类型', '备注']
@@ -152,7 +155,8 @@ def create_excel(output: str, data: list, template: str = None, schema: dict = N
     )
 
     for row_idx, case in enumerate(data, start_row):
-        for key, value in case.items():
+        # 剥离误写的 tc:/pc:/rc:/tag: 前缀，数组值转为逗号分隔文本
+        for key, value in normalize_case(case).items():
             col_num = col_index.get(key)
             if col_num:
                 cell = ws.cell(row=row_idx, column=col_num, value=value)
@@ -439,7 +443,8 @@ def main():
         )
 
         for row_idx, case in enumerate(cases, start_row):
-            for key, value in case.items():
+            # 剥离误写的 tc:/pc:/rc:/tag: 前缀，数组值转为逗号分隔文本
+            for key, value in normalize_case(case).items():
                 col_num = col_index.get(key)
                 if col_num:
                     cell = ws.cell(row=row_idx, column=col_num, value=value)

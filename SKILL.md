@@ -89,8 +89,9 @@ security:
 | 解析确认 | Phase 2.5 | 摘要 + 有问题时询问 |
 | 歧义处理 | Phase 2.6 | 仅关键歧义 |
 | 生成预览 | Phase 2.8 | 统计数据 |
-| **用例审查** | **Phase 3.5** | **展示摘要，等待用户检查并反馈，严格修改后循环确认** |
-| 上传确认 | Phase 5 | 询问是否上传到测试平台 |
+| **用例审查** | **Phase 3.5** | **交付 XMind，用户在 XMind 中手动调整后确认；上传以调整后的 XMind 为准** |
+| 上传确认 | Phase 5.2 | 展示目标项目，询问是否上传 |
+| 需求关联确认 | Phase 5.7 | 询问是否创建版本同名需求并关联用例 |
 
 ## 测试设计方法
 
@@ -266,6 +267,7 @@ python scripts/memory_manager.py --action init --project .
 □ 每条需求至少关联 1 种设计方法
 □ 无需求外编造的场景
 □ 无语义重复用例
+□ 字段值为纯文本（`用例标题`/`前置条件`/`备注`/`标签` 不以 tc:/pc:/rc:/tag: 开头）
 ```
 
 ```markdown
@@ -284,63 +286,48 @@ python scripts/memory_manager.py --action init --project .
    - 步骤编号：每条操作以 `N. ` 起始，对应预期结果使用**相同编号**
    - 预期结果：必须可验证，包含具体数据/状态
    - 前置条件：仅当需要特定环境准备时填写
+   - **字段值一律填纯文本**：`tc:`/`pc:`/`rc:`/`tag:` 是 XMind 渲染前缀，由脚本统一添加，禁止写进 JSON 字段值（如 `"前置条件": "pc: 已登录"` 会被脚本剥离并告警）
    - 业务规则扩充（BUSINESS-RULES.md）属于合理推断范围，不受"无编造"约束
    - 应用 `user-preferences.json` 中存储的步骤粒度、标题风格偏好
 4. 将用例组织为 JSON 数组，写入 `<version>/docs/tmp/cases_<时间戳>.json`（14位 `YYYYmmddHHMMSS`）
-5. 调用 `python scripts/generate_xmind.py -f <version>/docs/tmp/cases_<时间戳>.json` 生成 XMind 文件，输出路径固定为 `<version>/test-docs/testcases_<时间戳>.xmind`
+5. 调用 `python scripts/generate_xmind.py -o <version>/test-docs/testcases_<时间戳>.xmind -f <version>/docs/tmp/cases_<时间戳>.json` 生成 XMind 用例文档——**交付给用户手动调整的可编辑产物**，上传以它为准
 
-### Phase 3.5: 【检查点3】用户审查用例
+### Phase 3.5: 【检查点3】用户在 XMind 中审查并手动调整
 
-> 生成文档后，必须先经过用户审查确认，才能进入上传环节
+> 生成后先把 XMind 用例文档交付给用户。用户可直接在 XMind 里手动增删改用例，**上传以用户调整后的 XMind 为准**（Phase 5.4 解析当前 XMind，而非旧 JSON）。
 
-#### 3.5.1 展示用例摘要
+#### 3.5.1 交付 XMind 并展示摘要
 
-生成完成后，向用户展示用例摘要供审查：
+生成完成后，把 XMind 交付给用户并展示摘要：
 
 ```markdown
-已生成 X 条用例，文件位置：
-  - JSON：<version>/docs/tmp/cases_<时间戳>.json
-  - XMind：<version>/test-docs/testcases_<时间戳>.xmind
+已生成 X 条用例，请在 XMind 中打开并按需手动调整：
+  - XMind 用例文档（可编辑）：<version>/test-docs/testcases_<时间戳>.xmind
 
 用例摘要：
   - 模块数：X | 用例总数：X
   - 优先级分布：P1:X  P2:X  P3:X  P4:X
   - 覆盖率：XX%（未覆盖需求：N 条）
 
-请检查用例内容，如有问题请描述具体修改点（可多次修改），确认无误后回复“确认”或“没问题”。
+两种调整方式任选：
+  1.【推荐】直接在 XMind 中增删改节点，保存后回复“调整完成”/“确认”
+    请保留前缀约定：tc:/tc-P1: 用例标题、pc: 前置条件、rc: 备注、tag: 标签，步骤节点下挂预期结果
+  2. 或把要改的点告诉我，我来改并重新生成 XMind
+
+确认无误后回复“确认”/“上传”，我会解析你最终的 XMind 上传到平台。
 ```
 
-#### 3.5.2 接收用户反馈并修改
+#### 3.5.2 处理用户调整
 
-用户描述问题后，**严格按照用户描述的异常点修改用例**：
+| 用户动作 | 处理方式 |
+|---|---|
+| 回复“调整完成/确认/上传” | 视为已在 XMind 中手动改好 → 进入 Phase 4；上传时 Phase 5.4 解析**当前 XMind** |
+| 口述修改点（尚未手动编辑 XMind） | 严格按描述改 JSON → 重新生成 XMind → 回到 3.5.1，循环直到确认 |
+| 已手动编辑 XMind 后又口述修改 | ⚠️ **禁止用旧 JSON 重新生成**（会覆盖手动修改）；引导用户继续在 XMind 中调整，或以当前 XMind 内容为准再改 |
 
-- 用户指出具体用例编号或标题 → 定位并修改对应用例
-- 用户描述问题现象（如“这条逻辑不对”“缺少XX场景”） → 按描述修正或增补
-- 用户要求删除 → 从 JSON 中移除对应用例
-- 用户要求调整优先级/步骤/预期结果 → 按描述修改
+**权威源规则**：一旦用户手动编辑过 XMind，XMind 即唯一权威源，Phase 3 的 JSON 仅作初始草稿，不得再覆盖生成 XMind。
 
-**修改规则**：
-1. 严格按照用户描述修改，不自行发挥、不扩大修改范围
-2. 修改后重新计算优先级分布和覆盖率
-3. 每次修改后立即更新 JSON 文件（覆盖写入同一文件）
-4. 同步重新生成 XMind 文件
-
-#### 3.5.3 修改后重新展示
-
-每次修改后，向用户展示变更摘要并等待确认：
-
-```markdown
-已修改 X 处：
-  - [修改] “XXX” → 调整了预期结果
-  - [删除] “YYY” 用例
-  - [新增] “ZZZ” 用例
-
-当前用例总数：X | 优先级分布：P1:X P2:X P3:X P4:X
-
-请继续检查，确认无误后回复“确认”。
-```
-
-**循环直到用户确认**：用户回复“确认”“没问题”“可以了”等肯定语后才进入 Phase 4。
+**循环直到用户确认**：用户回复“确认”“没问题”“上传”等肯定语后才进入 Phase 4。
 
 ### Phase 4: 更新记忆（自学习闭环）
 
@@ -355,17 +342,7 @@ python scripts/memory_manager.py --action init --project .
 
 ### Phase 5: 上传到 Mega
 
-用户审查确认后，展示摘要并询问是否上传：
-
-```markdown
-用例已通过审查，共 X 条（JSON + XMind）
-
-是否上传到测试平台？
-1. 是，上传到 Mega
-2. 否，跳过上传
-```
-
-用户选择上传后，执行以下子流程：
+用户审查确认后，执行以下子流程（先确定目标项目，询问上传时明确提醒上传去向）：
 
 #### 5.0 校验 API 配置
 
@@ -391,46 +368,96 @@ python scripts/memory_manager.py --action init --project .
 请先编辑项目根目录下的 .env 文件，填写实际的 Mega 连接信息后再上传。
 ```
 
-校验通过后才继续执行 5.1-5.5。
+校验通过后才继续执行 5.1。
 
 #### 5.1 确定目标项目
 ```bash
 python scripts/ms.py project list
 ```
 - 优先使用 `MEGA_PROJECT_ID` 环境变量
-- 未设置则查询或询问用户
+- 未设置则查询项目列表让用户选择（仅一个项目时直接采用）
 
-#### 5.2 查询模板 ID
+#### 5.2 上传确认（提醒目标项目）
+
+上传前**必须**向用户展示用例数量和目标项目，确认后再上传。**数量以当前 XMind 为准**（可先执行 5.4 解析取用例数），不要用旧 JSON 的数量：
+
+```markdown
+用例已通过审查，共 X 条（以最终 XMind 为准）
+
+⚠️ 当前用例将上传到项目「<项目名称>」(ID: <projectId>)，请确认目标项目无误
+
+是否上传？
+1. 是，上传到上述项目
+2. 否，更换项目（回到 5.1 重新选择）
+3. 跳过上传
+```
+
+用户确认上传后，继续执行 5.3-5.7。
+
+#### 5.3 查询模板 ID
 ```bash
 python scripts/ms.py functional-template list <projectId>
 ```
 
-#### 5.3 格式转换
+#### 5.4 格式转换（XMind → MS 导入格式）
+
+**编写完用例后，以 XMind 用例文档为准解析为 Mega 导入格式**：即使用户直接在 XMind 中修改用例，上传内容也以 XMind 为最终版本。
+
 ```bash
-python scripts/convert_format.py <version>/docs/tmp/cases_<时间戳>.json <version>/docs/tmp/tmp_import.json
+python scripts/xmind_to_ms.py <version>/test-docs/testcases_<时间戳>.xmind <version>/docs/tmp/tmp_import.json
 ```
 
-格式转换规则：
+解析规则（XMind 节点 → MS 字段）：
 
-| 源字段 | 目标字段 | 规则 |
+| XMind 节点 | 目标字段 | 规则 |
 |---|---|---|
-| `模块` `["A","B"]` | `module` | 用 `/` 连接 → `"A/B"` |
-| `用例标题` | `title` | 直接使用，**不含编号前缀** |
-| `优先级` | `level` | P1→P0, P2→P1, P3→P2, P4→P3 |
-| `需求ID` | `id` | 生成 TC001 并累加 |
-| `前置条件` | `precondition` | 去掉 `pc:` 开头，无则为 `""` |
-| `步骤[].操作` | `steps` | 去掉序号，提取为数组 |
-| `步骤[].预期` | `expected` | 去掉序号，提取为数组 |
+| 用例节点之上的模块层级 | `module` | 模块路径用 `/` 连接 → `"A/B"`（根节点为项目名，不计入） |
+| `tc-P1: 用例标题` | `title` | 幂等剥离 `tc:`/`tc-P1:` 前缀，**不含编号前缀** |
+| `tc-P1:` 中的优先级 | `level` | P1→P0, P2→P1, P3→P2, P4→P3；无后缀（`tc:`）按 P2 处理 |
+| 用例在文档中的顺序 | `id` | 按顺序生成 TC001 并累加 |
+| `pc: 前置条件` 子节点 | `precondition` | 幂等剥离 `pc:` 前缀（兼容大小写与全角冒号），无则为 `""` |
+| 步骤子节点 | `steps` | 去掉序号，按顺序提取为数组 |
+| 步骤下的预期子节点 | `expected` | 去掉序号，与步骤对齐提取为数组 |
+| `rc: 备注` 子节点 | `remark` | 幂等剥离 `rc:` 前缀，无则为 `""` |
+| `tag:标签` 子节点 | `tags` | 剥离 `tag:` 前缀后按 `,` `，` `、` `;` 切分并去重为数组，随用例上传 |
 
-#### 5.4 上传
+> 备选：若需直接从 JSON 转换（不经 XMind），可用 `python scripts/convert_format.py <version>/docs/tmp/cases_<时间戳>.json <version>/docs/tmp/tmp_import.json`，两者输出格式一致。
+
+#### 5.5 上传
 ```bash
 python scripts/ms_case_import.py <projectId> <templateId> <version>/docs/tmp/tmp_import.json
 ```
 
-#### 5.5 记录缓存
+上传成功后，脚本自动从响应的 `$.data.id` 提取用例ID（已确认），写入 `<version>/docs/tmp/tmp_import_case_ids.json`（含 `projectId / caseIds / total`），供 5.7 关联需求使用。若输出中出现"未从响应中解析到用例ID"警告，则跳过 5.7 的自动关联，改用 `functional-case list` 手动获取。
+
+#### 5.6 记录缓存
 ```bash
 python scripts/ms_auto_upload.py --mark-uploaded <version>/docs/tmp/cases_<时间戳>.json
 ```
+
+#### 5.7 创建需求并关联用例（上传后检查点）
+
+上传完成后，向用户展示用例ID记录情况并询问是否创建需求：
+
+```markdown
+已上传 X 条用例，用例ID已记录到 <version>/docs/tmp/tmp_import_case_ids.json
+
+是否创建版本同名需求「<version>」并关联这些用例？
+1. 是，创建需求并关联用例
+2. 否，跳过
+```
+
+用户确认后，**直接执行需求创建**（不做名称查重）：
+```bash
+python scripts/ms_demand_create.py <projectId> <version> --case-ids-file <version>/docs/tmp/tmp_import_case_ids.json
+```
+
+处理规则：
+
+| 脚本结果 | 动作 |
+|---|---|
+| 创建成功 | 展示需求ID与关联用例数 |
+| 失败 | 展示错误信息，询问用户处理方式 |
 
 ### Phase 6: 用户反馈学习（上传后可选）
 
@@ -444,7 +471,7 @@ python scripts/ms_auto_upload.py --mark-uploaded <version>/docs/tmp/cases_<时�
 | 修改术语 | “这里应该叫 XXX” | 修改用例 + 询问是否写入术语表 |
 | 调整步骤 | “步骤太细了” | 修改用例 + 询问是否记住粒度偏好 |
 
-修改后重新执行格式转换 + 上传，确保 Mega 上的用例与本地最新内容一致。
+上传后调整同样以 XMind 为准：用户可直接在 XMind 中手动修改并保存，或口述由我修改；随后重新执行 Phase 5.4（解析当前 XMind → MS）+ 上传，确保 Mega 与最终 XMind 一致。⚠️ 若用户已手动编辑过 XMind，不要用旧 JSON 覆盖生成。
 
 ---
 
@@ -467,6 +494,10 @@ python scripts/ms.py case-review-detail list '{"projectId":"<项目ID>","reviewI
 python scripts/ms.py reviewed-summary <projectId> [keyword]
 python scripts/ms.py case-report <projectId> <caseId>
 python scripts/ms.py case-report-md <projectId> <caseId>
+python scripts/ms.py demand list '<JSON或关键词>'
+python scripts/ms.py demand get <demandId>
+python scripts/ms.py demand create '<JSON>'        # 创建需求并关联用例，传参参见 ms-api.md 第9节
+python scripts/ms.py demand-detail list <demandId>  # 查需求关联的用例列表
 ```
 
 ### 处理"哪些用例被评审过"
@@ -486,11 +517,12 @@ python scripts/ms.py reviewed-summary <projectId> [keyword]
 
 1. **定位文件**：
 ```bash
-python scripts/ms_auto_upload.py              # 最新的未上传文件
-python scripts/ms_auto_upload.py --file <name> # 指定文件
+python scripts/ms_auto_upload.py                     # 跨所有版本，最新的未上传文件
+python scripts/ms_auto_upload.py --version <version>  # 只在指定版本内定位
+python scripts/ms_auto_upload.py --file <name>        # 指定文件（纯名跨版本查找）
 ```
 
-2. **格式转换 + 上传 + 记录缓存**（同 Phase 5.2-5.5）
+2. **格式转换 + 上传 + 记录缓存**（同 Phase 5.3-5.6）：由定位到的 `cases_<时间戳>.json` 推导同名 XMind `<version>/test-docs/testcases_<时间戳>.xmind` 执行 XMind → MS 转换；若无对应 XMind，则回退用 `convert_format.py` 直接转换该 JSON。
 
 ### Swagger / OpenAPI → 接口定义 + 接口用例
 
@@ -512,13 +544,18 @@ python scripts/ms.py api batch-create <json-file>
 | `优先级` | ✅ | P1/P2/P3/P4 |
 | `需求ID` | ✅ | 关联的需求标识 |
 | `设计方法` | ✅ | `EP`/`BVA`/`ST`/`EG` 之一或多个 |
-| `前置条件` | ❌ | 生成 `pc:` 子节点 |
+| `前置条件` | ❌ | 纯文本，脚本渲染为 `pc:` 子节点 |
 | `步骤` | ✅ | `[{"操作": "1. ...", "预期": "1. ..."}]` |
-| `标签` | ✅ | 测试端标识，如 `PC`、`APP` |
+| `备注` | ❌ | 纯文本，脚本渲染为 `rc:` 子节点 |
+| `标签` | ✅ | 测试端标识，如 `PC`、`APP`；纯文本（逗号分隔）或数组，脚本渲染为 `tag:` 子节点 |
 
 **模块分组规则**：末级目录按**功能区域**归类（列表、新增、编辑、详情、删除、导出、导入、权限），不以单个功能点命名。
 
+**前缀约定**：`tc:`/`pc:`/`rc:`/`tag:` 是 XMind 渲染前缀，由 `generate_xmind.py` 统一添加，**JSON 字段值一律填纯文本**。若误带前缀，`generate_xmind.py`、`convert_format.py` 与 `xmind_to_ms.py` 会幂等剥离（兼容大小写与全角冒号）并在 stderr 告警，不会渲染出 `pc: pc: xxx`。
+
 ### 测试用例 XMind
+
+下图为**脚本渲染结果**，`tc:`/`pc:`/`rc:`/`tag:` 前缀均由脚本添加，不属于 JSON 字段值：
 
 ```
 根节点（项目名称）
@@ -527,7 +564,8 @@ python scripts/ms.py api batch-create <json-file>
               ├── pc: 前置条件（非必填）
               ├── 步骤1
               │     └── 预期结果1
-              └── tag: 标签（非必填）
+              ├── rc: 备注（非必填）
+              └── tag:标签1,标签2（非必填）
 ```
 
 ---
@@ -547,11 +585,12 @@ python scripts/generate_xmind.py \
   -f "<version>/docs/tmp/cases_<时间戳>.json"
 ```
 
-### 格式转换 + 上传
+### 格式转换 + 上传 + 关联需求
 ```bash
-python scripts/convert_format.py <version>/docs/tmp/cases_<时间戳>.json <version>/docs/tmp/tmp_import.json
+python scripts/xmind_to_ms.py <version>/test-docs/testcases_<时间戳>.xmind <version>/docs/tmp/tmp_import.json
 python scripts/ms_case_import.py <projectId> <templateId> <version>/docs/tmp/tmp_import.json
 python scripts/ms_auto_upload.py --mark-uploaded <version>/docs/tmp/cases_<时间戳>.json
+python scripts/ms_demand_create.py <projectId> <版本号> --case-ids-file <version>/docs/tmp/tmp_import_case_ids.json
 ```
 
 ### 管理记忆
@@ -559,6 +598,10 @@ python scripts/ms_auto_upload.py --mark-uploaded <version>/docs/tmp/cases_<时�
 python scripts/memory_manager.py --action init --project .
 python scripts/memory_manager.py --action add-record --project . --data '{...}'
 ```
+
+### 字段前缀规范化（共享模块）
+
+`scripts/case_fields.py` 提供 `tc:`/`pc:`/`rc:`/`tag:` 前缀的幂等剥离、重复折叠、标签切分、用例节点识别（`is_case_title`/`extract_priority`）与格式转换助手（`convert_priority`/`strip_num`），被 `generate_xmind.py`、`convert_format.py`、`xmind_to_ms.py`、`ms_case_import.py`、`xmind_to_md.py` 共同引用。调整前缀或转换规则只需改这一处，避免多处实现漂移。
 
 ---
 
@@ -596,6 +639,7 @@ MEGA_DEFAULT_VERSION_ID=     # 默认版本 ID
 ### 质量底线
 - 所有用例必须关联需求ID，不允许悬空用例
 - 所有用例必须标记至少 1 种设计方法
+- JSON 字段值不得自带 `tc:`/`pc:`/`rc:`/`tag:` 语义前缀（脚本会剥离并告警）
 - P1: 10-15%, P2: 30-40%，P3 补足剩余，P4 ≤ 20%
 - 覆盖率 ≥ 95%
 - 不凭空编造需求中不存在的场景

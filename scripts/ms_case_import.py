@@ -11,12 +11,19 @@ Input format:
     "precondition": "...",
     "steps": ["step1", "step2"],
     "expected": ["expected1", "expected2"],
-    "remark": "..."
+    "remark": "...",
+    "tags": ["PC", "冒烟"]
   }
 ]
 
+tags 兼容数组、逗号分隔字符串与 JSON 数组字符串，缺失时为空数组。
+precondition 若误带 pc: 前缀会被幂等剥离。
+
 Usage:
   python ms_case_import.py <projectId> <templateId> <json-file>
+
+上传成功后会输出用例ID清单到 <json-file同目录>/<同名>_case_ids.json，
+格式 {"projectId": "...", "caseIds": [...], "total": N}，供后续关联需求使用。
 """
 
 import copy
@@ -46,6 +53,9 @@ SKILL_DIR = SCRIPT_DIR.parent
 ENV_FILE = SKILL_DIR / '.env'
 if ENV_FILE.exists():
     load_dotenv(ENV_FILE)
+
+sys.path.insert(0, str(SCRIPT_DIR))
+from case_fields import PREFIX_PC, parse_tags, strip_prefix  # noqa: E402
 
 BASE_URL = os.environ.get('MEGA_BASE_URL', '').rstrip('/')
 AK = os.environ.get('MEGA_ACCESS_KEY', '')
@@ -150,10 +160,10 @@ def convert_case(item: dict, project_id: str, template_id: str, version_id: str)
     """Convert one custom-format case to Mega format."""
     module_path = item.get('module', '')
     title = item.get('title', '')[:255]
-    precondition = item.get('precondition', '')
+    precondition = strip_prefix(item.get('precondition'), PREFIX_PC)
     level = item.get('level', 'P2')
     case_id = item.get('id', '')
-    remark = item.get('remark', '')
+    remark = str(item.get('remark') or '').strip()
     steps_raw = item.get('steps') or []
     expected_raw = item.get('expected') or []
 
@@ -191,7 +201,7 @@ def convert_case(item: dict, project_id: str, template_id: str, version_id: str)
         'customFields': [
             {'fieldId': '910052030439424', 'value': level}
         ],
-        'tags': [],
+        'tags': parse_tags(item.get('tags')),
         '_module_path': module_path,  # temporary, removed before sending
     }
 
@@ -224,6 +234,18 @@ def create_case_via_curl(case_body: dict):
         return {'error': str(e), 'data': None}
     finally:
         os.unlink(json_file)
+
+
+def extract_case_id(resp):
+    """从 /functional/case/add 响应中提取新建用例的ID（已确认：$.data.id 即用例ID）。"""
+    if not isinstance(resp, dict):
+        return None
+    d = resp.get('data')
+    if isinstance(d, dict):
+        return d.get('id') or d.get('caseId')
+    if isinstance(d, (str, int)):
+        return str(d)
+    return resp.get('id')
 
 
 def main():
@@ -264,11 +286,15 @@ def main():
     success = 0
     fail = 0
     results = []
+    case_ids = []
     for i, case in enumerate(converted):
         r = create_case_via_curl(case)
         ok = r.get('code') == 100200
         if ok:
             success += 1
+            cid = extract_case_id(r)
+            if cid:
+                case_ids.append(str(cid))
         else:
             fail += 1
             msg = r.get('message', r.get('error', str(r)))
@@ -276,6 +302,20 @@ def main():
         results.append(r)
 
     print(f'\n导入完成: 成功 {success}, 失败 {fail}', file=sys.stderr)
+
+    # 记录用例ID，供后续关联需求使用（demand create 的 selectIds）
+    if case_ids:
+        ids_file = Path(file_path).with_suffix('').with_name(Path(file_path).stem + '_case_ids.json')
+        ids_file.write_text(json.dumps({
+            'projectId': project_id,
+            'versionId': version_id,
+            'caseIds': case_ids,
+            'total': len(case_ids),
+        }, ensure_ascii=False, indent=2), encoding='utf-8')
+        print(f'用例ID清单: {ids_file}（共 {len(case_ids)} 条）', file=sys.stderr)
+    else:
+        print('警告: 未从响应中解析到用例ID，无法自动关联需求', file=sys.stderr)
+
     print(json.dumps(results, ensure_ascii=False, indent=2))
 
 
