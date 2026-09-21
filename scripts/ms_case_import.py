@@ -6,7 +6,7 @@ Input format:
   {
     "id": "TC_CP_001",
     "level": "P0",
-    "module": "产品成本配置/页面初始化与展示",
+    "module": ["产品成本配置", "页面初始化与展示"],
     "title": "【查】首次进入-...",
     "precondition": "...",
     "steps": ["step1", "step2"],
@@ -18,6 +18,8 @@ Input format:
 
 tags 兼容数组、逗号分隔字符串与 JSON 数组字符串，缺失时为空数组。
 precondition 若误带 pc: 前缀会被幂等剥离。
+module 为模块层级数组：一个元素即一层模块，名称原样使用（含 / 等任意
+字符也不拆分）；兼容直接传字符串（视为单层模块）。
 
 Usage:
   python ms_case_import.py <projectId> <templateId> <json-file>
@@ -50,7 +52,10 @@ except ImportError:
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPT_DIR.parent
-ENV_FILE = SKILL_DIR / '.env'
+# .env 优先取当前工作目录（项目根），未找到时回退到 skill 安装目录（向后兼容）
+ENV_FILE = Path.cwd() / '.env'
+if not ENV_FILE.exists():
+    ENV_FILE = SKILL_DIR / '.env'
 if ENV_FILE.exists():
     load_dotenv(ENV_FILE)
 
@@ -113,6 +118,18 @@ def find_module_in_tree(tree: list, name: str):
     return None
 
 
+def find_module_at_level(tree: list, name: str):
+    """只在当前层级按名称精确匹配模块（不递归下钻）。
+
+    保证模块路径每一层都落在 XMind 对应的层级上，避免同名模块
+    跨层误匹配/被合并到错误父节点。
+    """
+    for node in tree:
+        if node.get('name') == name:
+            return node
+    return None
+
+
 def create_module(project_id: str, name: str, parent_id: str):
     """Create a functional case module. Returns the created module data."""
     body = {
@@ -124,9 +141,23 @@ def create_module(project_id: str, name: str, parent_id: str):
     return (r.get('data') or {}) if r.get('code') == 100200 else {}
 
 
-def resolve_module_path(project_id: str, module_path: str):
-    """Given 'A/B/C', create/ensure module tree and return leaf module ID."""
-    parts = [p.strip() for p in module_path.split('/') if p.strip()]
+def module_parts(item: dict) -> list:
+    """Normalize the `module` field to a list of verbatim level names.
+
+    list → 逐层原样；str → 单层模块（节点内文字原样，含 / 也不拆）。
+    """
+    value = item.get('module', '')
+    if isinstance(value, str):
+        v = value.strip()
+        return [v] if v else []
+    return [str(m).strip() for m in (value or []) if str(m).strip()]
+
+
+def resolve_module_path(project_id: str, parts: list):
+    """Given module levels ['A','B','C'], create/ensure module tree and return leaf module ID.
+
+    每层名称原样使用（含 / 等任意字符），不做任何拆分或解读。
+    """
     if not parts:
         return 'root'
 
@@ -135,7 +166,7 @@ def resolve_module_path(project_id: str, module_path: str):
     current_parent = 'NONE'
 
     for part in parts:
-        found = find_module_in_tree(current_tree, part)
+        found = find_module_at_level(current_tree, part)
         if found:
             current_parent = found.get('id')
             current_tree = found.get('children') or []
@@ -158,7 +189,7 @@ def resolve_module_path(project_id: str, module_path: str):
 
 def convert_case(item: dict, project_id: str, template_id: str, version_id: str):
     """Convert one custom-format case to Mega format."""
-    module_path = item.get('module', '')
+    module_path = module_parts(item)
     title = item.get('title', '')[:255]
     precondition = strip_prefix(item.get('precondition'), PREFIX_PC)
     level = item.get('level', 'P2')
@@ -248,11 +279,38 @@ def extract_case_id(resp):
     return resp.get('id')
 
 
-def main():
-    if len(sys.argv) != 4:
-        die(f'用法: {sys.argv[0]} <projectId> <templateId> <json-file>')
+def plan_module_path(tree: list, parts: list):
+    """只读比对：返回 (平台已存在的层级, 待创建的层级)，不创建任何模块。"""
+    cur = tree
+    existing = []
+    for part in parts:
+        node = find_module_at_level(cur, part)
+        if not node:
+            break
+        existing.append(part)
+        cur = node.get('children') or []
+    return existing, parts[len(existing):]
 
-    project_id, template_id, file_path = sys.argv[1], sys.argv[2], sys.argv[3]
+
+def main():
+    args = sys.argv[1:]
+    flags = [a for a in args if a.startswith('--')]
+    pos = [a for a in args if not a.startswith('--')]
+
+    # 只读诊断：原样打印平台模块树（含节点字段名），不建模块不传用例
+    if '--dump-tree' in flags:
+        if len(pos) < 1:
+            die(f'用法: {sys.argv[0]} <projectId> --dump-tree')
+        tree = get_module_tree(pos[0])
+        if tree:
+            print(f'顶层节点字段: {sorted(tree[0].keys())}', file=sys.stderr)
+        print(json.dumps(tree, ensure_ascii=False, indent=2))
+        return
+
+    if len(pos) != 3:
+        die(f'用法: {sys.argv[0]} <projectId> <templateId> <json-file> [--plan]')
+
+    project_id, template_id, file_path = pos
 
     # Resolve version ID
     version_id = os.environ.get('MEGA_DEFAULT_VERSION_ID', '')
@@ -267,19 +325,38 @@ def main():
         data = [data]
     print(f'加载 {len(data)} 条用例', file=sys.stderr)
 
+    # 只读诊断：逐层比对平台模块树，展示已存在/待创建，不建模块不传用例
+    if '--plan' in flags:
+        tree = get_module_tree(project_id)
+        if tree:
+            print(f'顶层节点字段: {sorted(tree[0].keys())}', file=sys.stderr)
+        seen = []
+        for item in data:
+            parts = module_parts(item)
+            if parts in seen:
+                continue
+            seen.append(parts)
+            existing, missing = plan_module_path(tree, parts)
+            print(
+                f'模块 {parts} → 平台已存在 {existing or "无"}；待创建 {missing or "无"}',
+                file=sys.stderr,
+            )
+        return
+
     # Module path cache: path_str → module_id
     module_cache = {}
     converted = []
 
     for item in data:
-        module_path = item.get('module', '')
-        if module_path not in module_cache:
-            mod_id = resolve_module_path(project_id, module_path)
-            module_cache[module_path] = mod_id
-            print(f'  模块 "{module_path}" → {mod_id}', file=sys.stderr)
+        parts = module_parts(item)
+        cache_key = tuple(parts)
+        if cache_key not in module_cache:
+            mod_id = resolve_module_path(project_id, parts)
+            module_cache[cache_key] = mod_id
+            print(f'  模块 "{"/".join(parts)}" → {mod_id}', file=sys.stderr)
 
         case = convert_case(item, project_id, template_id, version_id)
-        case['moduleId'] = module_cache[module_path]
+        case['moduleId'] = module_cache[cache_key]
         converted.append(case)
 
     # Import cases

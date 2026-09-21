@@ -411,7 +411,7 @@ python scripts/xmind_to_ms.py <version>/test-docs/testcases_<时间戳>.xmind <v
 
 | XMind 节点 | 目标字段 | 规则 |
 |---|---|---|
-| 用例节点之上的模块层级 | `module` | 模块路径用 `/` 连接 → `"A/B"`（根节点为项目名，不计入） |
+| 用例节点之上的模块层级 | `module` | **一个节点 = 一层模块**：节点内全部文字原样作为该层模块名，含 `/` 等任意字符也不拆分、不解读、不合并；层级仅由 XMind 父子关系决定，`module` 输出为逐层数组。根节点为版本/需求名占位标签，不计入 |
 | `tc-P1: 用例标题` | `title` | 幂等剥离 `tc:`/`tc-P1:` 前缀，**不含编号前缀** |
 | `tc-P1:` 中的优先级 | `level` | P1→P0, P2→P1, P3→P2, P4→P3；无后缀（`tc:`）按 P2 处理 |
 | 用例在文档中的顺序 | `id` | 按顺序生成 TC001 并累加 |
@@ -422,6 +422,8 @@ python scripts/xmind_to_ms.py <version>/test-docs/testcases_<时间戳>.xmind <v
 | `tag:标签` 子节点 | `tags` | 剥离 `tag:` 前缀后按 `,` `，` `、` `;` 切分并去重为数组，随用例上传 |
 
 > 备选：若需直接从 JSON 转换（不经 XMind），可用 `python scripts/convert_format.py <version>/docs/tmp/cases_<时间戳>.json <version>/docs/tmp/tmp_import.json`，两者输出格式一致。
+
+> ⚠️ **模块名严格以 XMind 为准（硬性约束）**：解析/上传时，模块名称必须逐字照搬 XMind 中对应节点的名称——**不得额外理解语义、不得重新起名、不得合并或拆分模块、不得纠正错别字或统一措辞**。即使发现名称冗余、重复或不规范，也原样保留，一切以用户在 XMind 里的最终命名为准。此约束仅通过 `xmind_to_ms.py` 自动解析落地，禁止手工改写中间 JSON（`tmp_import.json`）里的 `module` 字段。
 
 #### 5.5 上传
 ```bash

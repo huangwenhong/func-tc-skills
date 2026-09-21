@@ -3,7 +3,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILL_DIR="$(dirname "$SCRIPT_DIR")"
-ENV_FILE="${SKILL_DIR}/.env"
+# .env 优先取当前工作目录（项目根），未找到时回退到 skill 安装目录（向后兼容）
+ENV_FILE="$(pwd)/.env"
+[[ -f "$ENV_FILE" ]] || ENV_FILE="${SKILL_DIR}/.env"
 
 if [[ -f "$ENV_FILE" ]]; then
   set -a

@@ -7,8 +7,9 @@
 修改用例，上传内容也以 XMind 为准。
 
 XMind 结构（generate_xmind.py 生成，也兼容用户在 XMind 中手工调整）：
-  根节点（项目名，不作为模块）
-    └── 模块（最多8层）
+  根节点（版本/需求名占位标签，不作为模块）
+    └── 模块（最多8层；一个节点即一层模块，节点内全部文字原样作为
+              模块名，含 / 等任意字符也不拆分、不解读）
           └── tc-P1: 用例标题
                 ├── pc: 前置条件（非必填）
                 ├── 步骤1
@@ -80,7 +81,7 @@ def _build_case(tc_node: dict, module_path: list) -> dict:
     priority = extract_priority(full_title) or _DEFAULT_PRIORITY
     return {
         'level': convert_priority(priority),
-        'module': '/'.join(module_path),
+        'module': list(module_path),
         'title': strip_prefix(full_title, PREFIX_TC),
         'precondition': precondition,
         'steps': steps,
@@ -115,7 +116,8 @@ def xmind_to_cases(xmind_path: str) -> list:
     tree = parse_xmind(xmind_path)
 
     collected = []
-    # 根节点为项目名，不计入模块路径，从其子节点开始遍历
+    # 根节点为版本/需求名占位标签，不计入模块路径，从其子节点开始遍历；
+    # 每个节点即一层模块，节点内文字（含 / 等任意字符）原样作为模块名
     for child in tree.get('children', []):
         _walk(child, [], collected)
 

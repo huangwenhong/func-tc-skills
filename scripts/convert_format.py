@@ -19,11 +19,15 @@ from case_fields import (  # noqa: E402
 )
 
 
-def join_module(value):
-    """模块数组用 / 连接；兼容直接写成字符串的情况"""
+def module_list(value):
+    """模块层级原样保留为数组：一个元素即一层模块，名称不做任何拆分。
+
+    字符串视为单层模块（节点内文字原样，含 / 也不拆）；数组逐层对应。
+    """
     if isinstance(value, str):
-        return value.strip('/')
-    return '/'.join(str(m).strip() for m in (value or []) if str(m).strip())
+        v = value.strip()
+        return [v] if v else []
+    return [str(m).strip() for m in (value or []) if str(m).strip()]
 
 
 def convert(source_path, output_path):
@@ -41,7 +45,7 @@ def convert(source_path, output_path):
         results.append({
             'id': f'TC{i:03d}',
             'level': convert_priority(case.get('优先级', 'P2')),
-            'module': join_module(case.get('模块')),
+            'module': module_list(case.get('模块')),
             'title': title,
             'precondition': normalize_field(case, '前置条件'),
             'steps': steps,

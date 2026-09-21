@@ -10,7 +10,10 @@ from urllib import request, error
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPT_DIR.parent
-ENV_FILE = SKILL_DIR / '.env'
+# .env 优先取当前工作目录（项目根），未找到时回退到 skill 安装目录（向后兼容）
+ENV_FILE = Path.cwd() / '.env'
+if not ENV_FILE.exists():
+    ENV_FILE = SKILL_DIR / '.env'
 
 if ENV_FILE.exists():
     for line in ENV_FILE.read_text(encoding='utf-8').splitlines():
