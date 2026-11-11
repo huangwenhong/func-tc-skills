@@ -30,7 +30,7 @@ This is a unified test management skill for AI-driven test case generation and M
 - 脚本通过 `SCRIPT_DIR.parent` 定位 `.env`，无需硬编码路径
 - 上传缓存：`.upload_cache.json` 跟踪已导入文件（按版本目录隔离）
 - 优先级映射：P1→P0, P2→P1, P3→P2, P4→P3（Mega 使用 P0-P3）
-- 用例标题不含编号前缀，优先级通过 `customFields` 上传
+- 用例标题不含编号前缀；优先级通过 `customFields` 上传，等级字段 fieldId 由 `resolve_level_field` 从 `/functional/case/default/template/field/{projectId}` 动态解析（不同项目模板字段 ID 不同，硬编码会导致等级被平台丢弃、列表里不显示），导入后抽样回读 `functionalPriority` 校验
 - 需求（迭代）管理：`ms.py demand list/get/create`、`demand-detail list`；`/case/demand/add` 创建需求并通过 `selectIds` 关联用例，传参结构见 `references/ms-api.md` 第 9 节（不做名称查重）
 - 用例ID获取：`/functional/case/add` 上传成功响应的 `$.data.id`，`ms_case_import.py` 上传后自动写入 `*_case_ids.json`
 
@@ -46,7 +46,7 @@ This is a unified test management skill for AI-driven test case generation and M
 | `convert_format.py` | 生成 JSON → Mega 导入格式（不经 XMind 的备选路径） |
 | `ms.py` | Mega CLI（纯 Python），含 demand 资源 |
 | `ms.sh` | Mega CLI（Shell），含 demand 资源 |
-| `ms_case_import.py` | 用例导入到 Mega，成功后记录用例ID到 `*_case_ids.json` |
+| `ms_case_import.py` | 用例导入到 Mega，等级字段动态解析 + 上传后等级校验，成功后记录用例ID到 `*_case_ids.json`；`--dump-fields`/`--dump-tree`/`--plan` 只读诊断 |
 | `ms_demand_create.py` | 创建需求（迭代）并关联用例 |
 | `ms_auto_upload.py` | 自动定位最新用例 + 去重缓存（多版本，缓存按版本隔离） |
 | `ms_batch.py` | 批量写入 |

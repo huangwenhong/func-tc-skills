@@ -18,6 +18,9 @@ Input format:
 
 tags 兼容数组、逗号分隔字符串与 JSON 数组字符串，缺失时为空数组。
 precondition 若误带 pc: 前缀会被幂等剥离。
+level（P0-P3）写入 customFields 的“用例等级”字段，其 fieldId 从项目模板
+字段接口动态解析（见 resolve_level_field）——不同项目模板的字段 ID 不同，
+写死会导致平台丢弃该值、用例列表里看不到等级。
 module 为模块层级数组：一个元素即一层模块，名称原样使用（含 / 等任意
 字符也不拆分）；兼容直接传字符串（视为单层模块）。
 
@@ -66,6 +69,24 @@ BASE_URL = os.environ.get('MEGA_BASE_URL', '').rstrip('/')
 AK = os.environ.get('MEGA_ACCESS_KEY', '')
 SK = os.environ.get('MEGA_SECRET_KEY', '')
 
+# 项目模板字段接口：用例等级（P0-P3）字段的权威来源
+TEMPLATE_FIELD_PATH = os.environ.get(
+    'MEGA_FUNCTIONAL_TEMPLATE_FIELD_PATH',
+    '/functional/case/default/template/field/{projectId}',
+)
+
+# 模板字段接口未定位到等级字段时的兜底 fieldId
+_FALLBACK_LEVEL_FIELD_ID = '910052030439424'
+
+# 识别等级字段用的名称关键字（小写比较）
+_LEVEL_NAME_KEYWORDS = ('用例等级', '等级', '优先级', 'priority', 'level')
+
+# 字段对象里可能承载名称 / 选项的键名（兼容不同接口返回风格）
+_FIELD_NAME_KEYS = ('name', 'fieldName', 'label', 'title', 'fieldLabel', 'desc')
+_FIELD_OPTION_KEYS = ('options', 'optionList', 'fieldOptions', 'values', 'customFieldOptions')
+_OPTION_LABEL_KEYS = ('name', 'label', 'title', 'text', 'value')
+_OPTION_VALUE_KEYS = ('value',)
+
 
 def die(msg):
     print(msg, file=sys.stderr)
@@ -98,6 +119,202 @@ def request_json(method, path, body=None):
             return json.loads(e.read().decode('utf-8', errors='replace'))
         except Exception:
             return {'code': e.code, 'message': str(e), 'data': None}
+
+
+def _text(value) -> str:
+    """None 安全的字符串化"""
+    return '' if value is None else str(value).strip()
+
+
+def _pick(obj: dict, keys) -> str:
+    """按优先级取第一个非空字段值"""
+    for key in keys:
+        text = _text(obj.get(key))
+        if text:
+            return text
+    return ''
+
+
+def get_template_fields(project_id: str):
+    """Get the project's functional case template fields."""
+    path = TEMPLATE_FIELD_PATH.replace('{projectId}', project_id)
+    r = request_json('GET', path)
+    return r.get('data') if isinstance(r, dict) else None
+
+
+# 字段对象里可能承载 id 的键名（不同项目模板的字段对象可能只给 fieldId）
+_FIELD_ID_KEYS = ('id', 'fieldId', 'customFieldId')
+
+
+def _field_id(field) -> str:
+    """取字段的 id：兼容只返回 fieldId 的模板字段接口"""
+    return _pick(field or {}, _FIELD_ID_KEYS)
+
+
+def _walk_field_nodes(node, out: list):
+    """递归收集接口返回中所有“像字段”的 dict（有 id 且有名称）。
+
+    选项列表不参与收集，避免选项对象被误当成字段。
+    """
+    if isinstance(node, dict):
+        if _field_id(node) and _pick(node, _FIELD_NAME_KEYS):
+            out.append(node)
+        for key, value in node.items():
+            if key in _FIELD_OPTION_KEYS:
+                continue
+            if isinstance(value, (dict, list)):
+                _walk_field_nodes(value, out)
+    elif isinstance(node, list):
+        for item in node:
+            _walk_field_nodes(item, out)
+
+
+def _descendant_field_ids(node) -> set:
+    """字段节点下挂的其他字段 id 集合（用于区分“字段”与“字段分组”）"""
+    ids = set()
+
+    def collect(current):
+        if isinstance(current, dict):
+            for key, value in current.items():
+                if key in _FIELD_OPTION_KEYS:
+                    continue
+                collect(value)
+            if _field_id(current):
+                ids.add(_field_id(current))
+        elif isinstance(current, list):
+            for item in current:
+                collect(item)
+
+    for key, value in (node or {}).items():
+        if key in _FIELD_OPTION_KEYS:
+            continue
+        collect(value)
+    ids.discard(_field_id(node))
+    return ids
+
+
+def _field_options(field: dict) -> list:
+    """取字段的候选取值列表（下拉/单选类字段才有）"""
+    for key in _FIELD_OPTION_KEYS:
+        value = field.get(key)
+        if isinstance(value, list) and value:
+            return value
+    return []
+
+
+def _option_label(option) -> str:
+    if isinstance(option, dict):
+        return _pick(option, _OPTION_LABEL_KEYS)
+    return _text(option)
+
+
+def _option_value(option) -> str:
+    if isinstance(option, dict):
+        for key in _OPTION_VALUE_KEYS:
+            if option.get(key) not in (None, ''):
+                return _text(option[key])
+        return ''
+    return _text(option)
+
+
+_LEVEL_FIELD_CACHE = {}
+
+
+def resolve_level_field(project_id: str) -> dict:
+    """从项目模板字段中定位“用例等级”字段，返回原始字段 dict；定位失败返回 {}。
+
+    等级字段的 fieldId 因项目模板而异，硬编码会导致平台丢弃 customFields，
+    表现为用例上传成功但列表里没有等级。
+    """
+    if project_id in _LEVEL_FIELD_CACHE:
+        return _LEVEL_FIELD_CACHE[project_id]
+
+    try:
+        data = get_template_fields(project_id)
+    except Exception as e:
+        print(f'warning: 读取项目模板字段失败({e})，回退到内置等级字段', file=sys.stderr)
+        data = None
+
+    nodes = []
+    _walk_field_nodes(data, nodes)
+    matched = [
+        n for n in nodes
+        if any(k in _pick(n, _FIELD_NAME_KEYS).lower() for k in _LEVEL_NAME_KEYWORDS)
+    ]
+    # 多个候选时优先带选项的字段，其次排除字段分组，最后取名称最短的（更像叶子字段）
+    matched.sort(key=lambda f: (
+        0 if _field_options(f) else 1,
+        1 if _descendant_field_ids(f) else 0,
+        len(_pick(f, _FIELD_NAME_KEYS)),
+    ))
+
+    field = matched[0] if matched else {}
+    _LEVEL_FIELD_CACHE[project_id] = field
+    return field
+
+
+def map_level_value(level: str, field: dict) -> str:
+    """把 P0-P3 映射为模板字段实际接受的取值。
+
+    选项标签形如 P0 / P0-核心 / 0 且选项带 value 时取其 value；否则原样沿用
+    P0-P3 文本（与历史行为一致，平台多数模板直接接受该文本）。
+    """
+    level = _text(level).upper()
+    if not level:
+        return 'P2'
+    bare = level.lstrip('P')
+    for option in _field_options(field):
+        label = _option_label(option).upper()
+        if not label:
+            continue
+        if label.startswith(level) or label.lstrip('P').startswith(bare):
+            return _option_value(option) or level
+    return level
+
+
+def build_level_custom_field(project_id: str, level: str) -> dict:
+    """构造上传用的等级 customFields 条目：fieldId 取自项目模板，value 按选项映射"""
+    field = resolve_level_field(project_id)
+    if not field:
+        return {'fieldId': _FALLBACK_LEVEL_FIELD_ID, 'value': _text(level) or 'P2'}
+    return {'fieldId': _field_id(field), 'value': map_level_value(level, field)}
+
+
+def describe_level_field(project_id: str) -> str:
+    """诊断信息：等级字段解析结果（供上传日志/--dump-fields 使用）"""
+    field = resolve_level_field(project_id)
+    if not field:
+        return (
+            'warning: 未从项目模板字段中定位到“用例等级”字段，'
+            f'回退到内置 fieldId {_FALLBACK_LEVEL_FIELD_ID}（等级可能不显示）。'
+            '可用 --dump-fields 核对模板字段。'
+        )
+    options = [_option_label(o) or _option_value(o) for o in _field_options(field)]
+    return (
+        f'用例等级字段: fieldId={_field_id(field)} '
+        f'名称={_pick(field, _FIELD_NAME_KEYS)} 选项={options or "未提供"}'
+    )
+
+
+def verify_case_level(case_id: str, expected_level: str):
+    """回读用例详情，校验平台是否真的落库了等级"""
+    r = request_json('GET', f'/functional/case/detail/{case_id}')
+    detail = r.get('data') if isinstance(r, dict) else None
+    if not isinstance(detail, dict):
+        print(f'warning: 等级校验无法读取用例 {case_id} 详情', file=sys.stderr)
+        return
+    actual = _text(detail.get('functionalPriority') or detail.get('priority'))
+    print(
+        f'等级校验: 用例 {case_id} functionalPriority={actual or "（空）"} 期望={expected_level}',
+        file=sys.stderr,
+    )
+    if not actual:
+        print(
+            'warning: 平台详情未返回用例等级（functionalPriority 为空），'
+            '请执行 `ms_case_import.py <projectId> --dump-fields` 核对模板中的'
+            '“用例等级”字段及其选项值。',
+            file=sys.stderr,
+        )
 
 
 def get_module_tree(project_id: str):
@@ -192,7 +409,7 @@ def convert_case(item: dict, project_id: str, template_id: str, version_id: str)
     module_path = module_parts(item)
     title = item.get('title', '')[:255]
     precondition = strip_prefix(item.get('precondition'), PREFIX_PC)
-    level = item.get('level', 'P2')
+    level = _text(item.get('level')).upper() or 'P2'
     case_id = item.get('id', '')
     remark = str(item.get('remark') or '').strip()
     steps_raw = item.get('steps') or []
@@ -229,9 +446,7 @@ def convert_case(item: dict, project_id: str, template_id: str, version_id: str)
         'prerequisite': precondition,
         'remark': full_remark,
         'aiCreate': False,
-        'customFields': [
-            {'fieldId': '910052030439424', 'value': level}
-        ],
+        'customFields': [build_level_custom_field(project_id, level)],
         'tags': parse_tags(item.get('tags')),
         '_module_path': module_path,  # temporary, removed before sending
     }
@@ -297,6 +512,18 @@ def main():
     flags = [a for a in args if a.startswith('--')]
     pos = [a for a in args if not a.startswith('--')]
 
+    # 只读诊断：打印项目模板字段（含字段名/选项），用于核对“用例等级”字段
+    if '--dump-fields' in flags:
+        if len(pos) < 1:
+            die(f'用法: {sys.argv[0]} <projectId> --dump-fields')
+        print(describe_level_field(pos[0]), file=sys.stderr)
+        try:
+            data = get_template_fields(pos[0])
+        except Exception as e:
+            die(f'读取项目模板字段失败: {e}')
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return
+
     # 只读诊断：原样打印平台模块树（含节点字段名），不建模块不传用例
     if '--dump-tree' in flags:
         if len(pos) < 1:
@@ -308,7 +535,7 @@ def main():
         return
 
     if len(pos) != 3:
-        die(f'用法: {sys.argv[0]} <projectId> <templateId> <json-file> [--plan]')
+        die(f'用法: {sys.argv[0]} <projectId> <templateId> <json-file> [--plan] | <projectId> --dump-tree | <projectId> --dump-fields')
 
     project_id, template_id, file_path = pos
 
@@ -324,6 +551,7 @@ def main():
     if isinstance(data, dict):
         data = [data]
     print(f'加载 {len(data)} 条用例', file=sys.stderr)
+    print(describe_level_field(project_id), file=sys.stderr)
 
     # 只读诊断：逐层比对平台模块树，展示已存在/待创建，不建模块不传用例
     if '--plan' in flags:
@@ -364,7 +592,9 @@ def main():
     fail = 0
     results = []
     case_ids = []
+    first_created = None
     for i, case in enumerate(converted):
+        expected_level = case['customFields'][0]['value']
         r = create_case_via_curl(case)
         ok = r.get('code') == 100200
         if ok:
@@ -372,6 +602,8 @@ def main():
             cid = extract_case_id(r)
             if cid:
                 case_ids.append(str(cid))
+                if first_created is None:
+                    first_created = (str(cid), expected_level)
         else:
             fail += 1
             msg = r.get('message', r.get('error', str(r)))
@@ -379,6 +611,13 @@ def main():
         results.append(r)
 
     print(f'\n导入完成: 成功 {success}, 失败 {fail}', file=sys.stderr)
+
+    # 抽样回读用例详情，确认等级真的落了库（失败不影响已完成的导入）
+    if first_created:
+        try:
+            verify_case_level(*first_created)
+        except Exception as e:
+            print(f'warning: 等级校验失败: {e}', file=sys.stderr)
 
     # 记录用例ID，供后续关联需求使用（demand create 的 selectIds）
     if case_ids:

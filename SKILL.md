@@ -432,6 +432,23 @@ python scripts/ms_case_import.py <projectId> <templateId> <version>/docs/tmp/tmp
 
 上传成功后，脚本自动从响应的 `$.data.id` 提取用例ID（已确认），写入 `<version>/docs/tmp/tmp_import_case_ids.json`（含 `projectId / caseIds / total`），供 5.7 关联需求使用。若输出中出现"未从响应中解析到用例ID"警告，则跳过 5.7 的自动关联，改用 `functional-case list` 手动获取。
 
+**用例等级（P0-P3）落库**：等级通过 `customFields` 上传，字段 ID 由脚本从项目模板字段接口（`/functional/case/default/template/field/{projectId}`）动态解析，**不再硬编码**（不同项目模板字段 ID 不同，硬编码会导致等级被平台丢弃、列表不显示）。上传日志会先打印：
+
+```
+用例等级字段: fieldId=<模板字段ID> 名称=用例等级 选项=['P0', 'P1', 'P2', 'P3']
+```
+
+导入结束后脚本抽样回读用例详情并打印 `等级校验: 用例 <id> functionalPriority=<值> 期望=<值>`。出现以下情况时，先执行诊断命令核对模板字段：
+
+```bash
+python scripts/ms_case_import.py <projectId> --dump-fields
+```
+
+| 现象 | 含义与处理 |
+|---|---|
+| `未从项目模板字段中定位到"用例等级"字段` | 项目模板中没有名称含「等级 / 优先级 / priority / level」的字段 → 在平台模板补该字段，或用 `MEGA_FUNCTIONAL_TEMPLATE_FIELD_PATH` 指向正确接口 |
+| `functionalPriority=（空）` | 字段存在但取值与选项不一致 → 按 `--dump-fields` 输出的选项标签调整（脚本已支持 `P0` / `P0-核心` / `0` 形式，选项带 `value` 时自动取其 value） |
+
 #### 5.6 记录缓存
 ```bash
 python scripts/ms_auto_upload.py --mark-uploaded <version>/docs/tmp/cases_<时间戳>.json
