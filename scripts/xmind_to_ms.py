@@ -11,6 +11,7 @@ XMind 结构（generate_xmind.py 生成，也兼容用户在 XMind 中手工调�
     └── 模块（最多8层；一个节点即一层模块，节点内全部文字原样作为
               模块名，含 / 等任意字符也不拆分、不解读）
           └── tc-P1: 用例标题
+                ├── id: 平台用例ID（仅“修改”用例携带）
                 ├── pc: 前置条件（非必填）
                 ├── 步骤1
                 │     └── 预期结果1
@@ -19,8 +20,9 @@ XMind 结构（generate_xmind.py 生成，也兼容用户在 XMind 中手工调�
                 ├── rc: 备注（非必填）
                 └── tag:标签1,标签2（非必填）
 
-输出字段：id / level / module / title / precondition / steps / expected / remark / tags
+输出字段：id / caseId / changeType / level / module / title / precondition / steps / expected / remark / tags
 与 convert_format.py（JSON→MS）保持一致；语义前缀统一由 case_fields 幂等剥离。
+caseId 非空→changeType=修改（上传走 update），否则新增（上传走 add）。
 
 依赖：无额外依赖（复用 xmind_to_md 的 XMind 解析，兼容 content.json / content.xml）
 
@@ -38,6 +40,7 @@ from case_fields import (  # noqa: E402
     PREFIX_RC,
     PREFIX_TAG,
     PREFIX_TC,
+    PREFIX_ID,
     convert_priority,
     extract_priority,
     has_prefix,
@@ -61,6 +64,7 @@ def _build_case(tc_node: dict, module_path: list) -> dict:
     tags = []
     steps = []
     expected = []
+    case_id = ''
 
     for child in tc_node.get('children', []):
         child_title = child.get('title', '')
@@ -72,6 +76,8 @@ def _build_case(tc_node: dict, module_path: list) -> dict:
             remark = strip_prefix(child_title, PREFIX_RC)
         elif has_prefix(child_title, PREFIX_TAG):
             tags = split_tags(child_title)
+        elif has_prefix(child_title, PREFIX_ID):
+            case_id = strip_prefix(child_title, PREFIX_ID)
         else:
             # 普通子节点视为步骤，其首个子节点为对应预期结果
             steps.append(strip_num(child_title))
@@ -88,6 +94,7 @@ def _build_case(tc_node: dict, module_path: list) -> dict:
         'expected': expected,
         'remark': remark,
         'tags': tags,
+        'caseId': case_id,
     }
 
 
@@ -123,8 +130,11 @@ def xmind_to_cases(xmind_path: str) -> list:
 
     results = []
     for i, case in enumerate(collected, 1):
+        case_id = case.get('caseId', '')
         results.append({
             'id': f'TC{i:03d}',
+            'caseId': case_id,
+            'changeType': '修改' if case_id else '新增',
             'level': case['level'],
             'module': case['module'],
             'title': case['title'],

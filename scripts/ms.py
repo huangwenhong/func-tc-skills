@@ -64,6 +64,7 @@ PATHS = {
         'list': os.environ.get('MEGA_FUNCTIONAL_CASE_LIST_PATH', '/functional/case/page'),
         'get': os.environ.get('MEGA_FUNCTIONAL_CASE_GET_PATH', '/functional/case/detail/{id}'),
         'create': os.environ.get('MEGA_FUNCTIONAL_CASE_CREATE_PATH', '/functional/case/add'),
+        'delete': os.environ.get('MEGA_FUNCTIONAL_CASE_DELETE_PATH', '/functional/case/delete/{id}'),
     },
     'functional-case-review': {
         'list': FUNCTIONAL_CASE_REVIEW_LIST_PATH,
@@ -116,6 +117,13 @@ PATHS = {
 def die(msg: str):
     print(f'错误: {msg}', file=sys.stderr)
     sys.exit(1)
+
+
+def delegate(script: str, args: list):
+    """委托独立脚本执行扩展命令（与 ms.sh 对齐），透传退出码。"""
+    import subprocess
+    proc = subprocess.run([sys.executable, str(SCRIPT_DIR / script)] + args)
+    sys.exit(proc.returncode)
 
 
 def generate_signature():
@@ -209,6 +217,8 @@ def usage():
   ms reviewed-summary <projectId> [keyword]
   ms case-report <projectId> <caseId>
   ms case-report-md <projectId> <caseId>
+  ms api import-generate <projectId> <moduleId> <openapi-file-or-url>
+  ms api batch-create <json-file>
 
 资源:
   organization
@@ -231,6 +241,8 @@ def usage():
   list [关键词|JSON]
   get <id>
   create <JSON>
+  delete <id>          # 仅 functional-case；默认 GET /functional/case/delete/{id}，
+                       # 可用 MEGA_FUNCTIONAL_CASE_DELETE_PATH / MEGA_FUNCTIONAL_CASE_DELETE_METHOD 覆盖
 
 示例:
   ms organization list
@@ -242,6 +254,7 @@ def usage():
   ms functional-template list 100001100001
   ms api-module list 100001100001
   ms functional-case list 登录
+  ms functional-case delete <case-id>   # 删除废弃用例（需先经用户确认，批量删用 ms_case_delete.py）
   ms functional-case-review list '{"caseId":"922301316472832"}'
   ms case-review list '{"projectId":"<your-project-id>"}'
   ms case-review get <review-id>
@@ -275,6 +288,29 @@ def main():
         body = json.loads(sys.argv[4]) if len(sys.argv) > 4 else None
         do_request(method, path, body)
         return
+
+    # 扩展命令：委托独立脚本（与 ms.sh 对齐）
+    if cmd == 'reviewed-summary':
+        project_id = sys.argv[2] if len(sys.argv) > 2 else PROJECT_ID
+        if not project_id:
+            die('reviewed-summary 需要 projectId')
+        delegate('ms_review_summary.py', [project_id] + sys.argv[3:4])
+    if cmd == 'case-report':
+        project_id = sys.argv[2] if len(sys.argv) > 2 else PROJECT_ID
+        case_id = sys.argv[3] if len(sys.argv) > 3 else ''
+        if not project_id:
+            die('case-report 需要 projectId')
+        if not case_id:
+            die('case-report 需要 caseId')
+        delegate('ms_case_report.py', [project_id, case_id])
+    if cmd == 'case-report-md':
+        project_id = sys.argv[2] if len(sys.argv) > 2 else PROJECT_ID
+        case_id = sys.argv[3] if len(sys.argv) > 3 else ''
+        if not project_id:
+            die('case-report-md 需要 projectId')
+        if not case_id:
+            die('case-report-md 需要 caseId')
+        delegate('ms_case_report_md.py', [project_id, case_id])
 
     resource = cmd
     if resource not in PATHS:
@@ -337,6 +373,18 @@ def main():
         else:
             body = normalize_payload(resource, arg) if arg.startswith('{') else default_list_payload(resource, arg)
             do_request('POST', PATHS[resource]['list'], body)
+    elif action == 'import-generate':
+        if resource != 'api':
+            die('import-generate 目前仅支持 api')
+        if len(sys.argv) < 6:
+            die('用法: ms.py api import-generate <projectId> <moduleId> <openapi-file-or-url>')
+        delegate('ms_generate.py', ['api-import'] + sys.argv[3:6])
+    elif action == 'batch-create':
+        if resource != 'api':
+            die('batch-create 目前仅支持 api')
+        if len(sys.argv) < 4:
+            die('用法: ms.py api batch-create <json-file>')
+        delegate('ms_batch.py', ['api-import', sys.argv[3]])
     elif action == 'get':
         if len(sys.argv) < 4:
             die('get 需要 id')
@@ -347,6 +395,18 @@ def main():
             die('create 需要 JSON body')
         body = normalize_payload(resource, sys.argv[3])
         do_request('POST', PATHS[resource]['create'], body)
+    elif action == 'delete':
+        if len(sys.argv) < 4:
+            die('delete 需要 id')
+        path = PATHS[resource].get('delete')
+        if not path:
+            die(f'资源 {resource} 不支持 delete')
+        method = os.environ.get('MEGA_FUNCTIONAL_CASE_DELETE_METHOD', 'GET').upper()
+        case_id = sys.argv[3]
+        if '{id}' in path:
+            do_request(method, path.replace('{id}', case_id))
+        else:
+            do_request(method, path, {'id': case_id, 'projectId': PROJECT_ID})
     else:
         die(f'不支持的 action: {action}')
 

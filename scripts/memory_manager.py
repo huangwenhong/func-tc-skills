@@ -16,7 +16,8 @@ FILES = {
     "terminology": "terminology.json",
     "generation_history": "generation-history.json",
     "user_preferences": "user-preferences.json",
-    "ambiguity_decisions": "ambiguity-decisions.json"
+    "ambiguity_decisions": "ambiguity-decisions.json",
+    "case_baseline": "case-baseline.json"
 }
 
 
@@ -26,18 +27,20 @@ def init_memory(project_path: str, template_dir: str = "templates",
     memory_path = Path(project_path) / MEMORY_DIR
     memory_path.mkdir(exist_ok=True)
 
-    # 初始化 project-context.json
-    resolved = Path(project_path).resolve()
-    context = {
-        "project_name": resolved.name,
-        "initialized_at": datetime.now().isoformat(),
-        "template_dir": template_dir,
-        "requirements_dir": requirements_dir,
-        "output_dir": "./test-docs"
-    }
+    # 初始化 project-context.json（已存在则保留，不覆盖用户已有上下文）
+    context_file = memory_path / FILES["project_context"]
+    if not context_file.exists():
+        resolved = Path(project_path).resolve()
+        context = {
+            "project_name": resolved.name,
+            "initialized_at": datetime.now().isoformat(),
+            "template_dir": template_dir,
+            "requirements_dir": requirements_dir,
+            "output_dir": "./test-docs"
+        }
 
-    with open(memory_path / FILES["project_context"], 'w', encoding='utf-8') as f:
-        json.dump(context, f, ensure_ascii=False, indent=2)
+        with open(context_file, 'w', encoding='utf-8') as f:
+            json.dump(context, f, ensure_ascii=False, indent=2)
 
     # 初始化其他文件
     defaults = {
@@ -62,7 +65,8 @@ def init_memory(project_path: str, template_dir: str = "templates",
             },
             "updated_at": None
         },
-        "ambiguity_decisions": {"decisions": []}
+        "ambiguity_decisions": {"decisions": []},
+        "case_baseline": {"projects": {}}
     }
 
     for key, default_value in defaults.items():
@@ -180,7 +184,7 @@ def main():
     parser.add_argument('--action', required=True,
                        choices=['init', 'read', 'update', 'clear', 'add-record',
                                 'get-prefs', 'set-pref',
-                                'add-ambiguity', 'find-ambiguity'],
+                                'add-ambiguity', 'find-ambiguity', 'read-baseline'],
                        help='操作类型')
     parser.add_argument('--project', default='.', help='项目路径')
     parser.add_argument('--type', help='记忆类型')
@@ -188,6 +192,7 @@ def main():
     parser.add_argument('--key', help='偏好设置键名')
     parser.add_argument('--value', help='偏好设置值')
     parser.add_argument('--context', help='歧义上下文')
+    parser.add_argument('--project-id', help='基线所属平台项目 ID（read-baseline 用）')
     parser.add_argument('--template-dir', default='templates', help='模板目录')
     parser.add_argument('--requirements-dir', default='requirements', help='需求目录')
     args = parser.parse_args()
@@ -249,6 +254,18 @@ def main():
                 print(json.dumps(result, ensure_ascii=False, indent=2))
             else:
                 print("未找到类似决策")
+
+        elif args.action == 'read-baseline':
+            data = read_memory(args.project, 'case_baseline')
+            projects = data.get('projects', {}) if isinstance(data, dict) else {}
+            if args.project_id:
+                print(json.dumps(projects.get(args.project_id, {}), ensure_ascii=False, indent=2))
+            else:
+                summary = {
+                    pid: {'pulledAt': v.get('pulledAt'), 'total': v.get('total')}
+                    for pid, v in projects.items() if isinstance(v, dict)
+                }
+                print(json.dumps(summary, ensure_ascii=False, indent=2))
 
     except Exception as e:
         print(f"操作失败: {e}", file=sys.stderr)

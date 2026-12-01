@@ -9,6 +9,7 @@ XMind 测试用例生成器
     └── 模块1
           └── 模块2（最多8层）
                 └── tc: 用例名称  /  tc-p1: 用例名称（带优先级）
+                      ├── id: 平台用例ID（仅“修改”用例携带）
                       ├── pc: 前置条件（非必填）
                       ├── 步骤1
                       │     └── 预期结果1
@@ -28,7 +29,9 @@ XMind 测试用例生成器
       {"操作": "步骤描述", "预期": "预期结果"}
     ],
     "备注": "备注内容",                  // 非必填
-    "标签": "冒烟,登录"                  // 非必填，逗号分隔
+    "标签": "冒烟,登录",                 // 非必填，逗号分隔
+    "变更类型": "新增",                  // 非必填，新增/修改（默认新增）
+    "平台用例ID": ""                     // “修改”用例必填，对应平台已有用例ID
   }
 ]
 
@@ -55,10 +58,12 @@ from case_fields import (  # noqa: E402
     PREFIX_RC,
     PREFIX_TAG,
     PREFIX_TC,
+    PREFIX_ID,
     find_bad_prefixes,
     normalize_field,
     split_tags,
     step_parts,
+    strip_prefix,
 )
 
 
@@ -157,6 +162,11 @@ def _build_test_case(parent: Element, case: dict):
         tc_title = f"{PREFIX_TC}: {title}"
 
     tc_node = _make_topic(parent, tc_title)
+
+    # id: 平台用例ID（仅“修改”用例携带，标记对应平台已有用例；新增用例不带）
+    platform_id = strip_prefix(case.get("平台用例ID") or case.get("caseId"), PREFIX_ID)
+    if platform_id:
+        _make_topic(tc_node, f"{PREFIX_ID}:{platform_id}")
 
     # pc: 前置条件（非必填）
     precondition = normalize_field(case, "前置条件")

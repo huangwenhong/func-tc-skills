@@ -203,11 +203,43 @@ CLI 用法：
 推荐用封装脚本（直接创建，不做名称查重）：
 
 ```bash
-# 用例ID来自 ms_case_import.py 上传后生成的 *_case_ids.json
+# 用例ID来自 ms_case_import.py 上传后生成的 *_case_ids.json（本次上传的新增+修改增量）
 python scripts/ms_demand_create.py <projectId> <版本号> --case-ids-file <version>/docs/tmp/tmp_import_case_ids.json
 ```
 
-## 10. 当前限制
+> 需求只关联本次上传的增量用例（新增+修改）；最新全量用例在平台用例列表查看，不重复进需求。
+
+## 10. 功能用例基线拉取与增量回写
+
+### 拉取全量基线（分页）
+- `POST /functional/case/page` — 功能用例分页列表，body `{current, pageSize, projectId, organizationId}`，返回 `data.list` / `data.total`
+- 逐页累加直到 `len(list) >= total`；`ms_case_pull.py` 已封装（pageSize=100）
+- `GET /functional/case/detail/{id}` — 用例详情，关键字段：
+  - `name`（标题）、`moduleId` / `moduleName`（模块）、`functionalPriority`（等级 P0-P3）
+  - `prerequisite`（前置）、`steps`（JSON 字符串 `[{num,desc,result}]`）、`tags`（数组）
+  - `remark` / `description`（备注）、`customFields`（自定义字段，含等级）
+- `GET /functional/case/module/tree/{projectId}` — 模块树，用于把 `moduleId` 还原为逐层模块名
+
+### 增量回写（新增 add / 修改 update / 废弃 delete）
+- 新增：`POST /functional/case/add`（multipart，`request=@json`），响应 `$.data.id` 即新用例ID
+- 修改：`POST /functional/case/update`（multipart，body 含平台 `id`）
+  - ⚠️ **该接口需运行时验证**：不同 Mega 实例路径/报文可能不同，用 `MEGA_FUNCTIONAL_CASE_UPDATE_PATH` 覆盖
+  - 验证：`python scripts/ms_case_import.py <projectId> --probe-update <caseId>`（原内容回写探测）
+  - **合并保留**：update 前先 `GET detail`，保留平台其它 `customFields`/`description`/附件等，只覆盖 name/steps/prerequisite/remark/tags/moduleId/等级，避免整条覆盖丢字段
+  - 兜底：更新接口不可用时，`ms_case_import.py` 停止修改回写并输出 `*_pending_updates.json`（修改清单），新增不受影响
+- 删除：`GET /functional/case/delete/{id}`（默认路径/方法，需运行时验证）
+  - 仅用于需求**明确声明移除**功能后的废弃用例清理；整条验证目标失效才删，仅部分步骤失效走 update
+  - 路径/方法可用 `MEGA_FUNCTIONAL_CASE_DELETE_PATH` / `MEGA_FUNCTIONAL_CASE_DELETE_METHOD` 覆盖（路径不含 `{id}` 时以 JSON body 传 `id`/`projectId`）
+  - 封装：`python scripts/ms_case_delete.py <projectId> <deprecated_cases.json>` 默认 dry-run（逐条回读 detail 核对，不删）；用户确认后加 `--yes` 执行；遇失败即熔断，剩余转 `*_pending_deletes.json`；结果写 `*_delete_report.json`；成功后同步 `.memory/case-baseline.json`
+  - 单条：`python scripts/ms.py functional-case delete <caseId>`
+
+### 变更类型贯穿管线
+- 生成 JSON：`变更类型`(新增/修改) + `平台用例ID`(修改必填)
+- XMind：修改用例带 `id:<平台用例ID>` 子节点
+- `xmind_to_ms.py` / `convert_format.py` 输出 `caseId` + `changeType`；`ms_case_import.py` 按 `caseId` 路由 add/update
+- 删除候选**不进** JSON/XMind 管线：单独输出 `deprecated_cases_<ts>.json`（caseId/module/title/level/reason，见 PARSING-RULES.md），经 SKILL.md Phase 5.8 用户确认后由 `ms_case_delete.py` 执行
+
+## 11. 当前限制
 
 - 更细粒度 JSONPath 断言仍建议由 AI 增强阶段补充
 - 当前本地生成仍以稳定、可落库为优先

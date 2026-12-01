@@ -1,12 +1,14 @@
 # 端到端测试管理平台
 
-从需求文档自动生成专业测试用例，并上传到 Mega 测试平台。
+先拉取项目全量用例做基线，再对比需求点增量生成“新增/修改”测试用例，自动回写 Mega 测试平台；需求删除功能时识别废弃用例，用户确认后删除。
 
 ## 核心能力
 
+- **基线增量**：先拉取项目全量用例做基线，对比需求点只生成“新增/修改”，沉淀项目经验；需求删功能时识别废弃用例（整条废弃→确认后删除，部分步骤废弃→修改）
 - **深度解析**：4 种测试设计方法（EP/BVA/ST/EG）系统性覆盖需求
 - **质量内建**：覆盖率验证 + 优先级分布检查 + 自检门禁
 - **自主学习**：持久化记忆，越用越准
+- **知识沉淀**：需求点 + 全量用例蒸馏为模块知识卡片，用户确认后供生成复用
 - **平台集成**：自动上传用例到 Mega，支持查询/评审/缺陷关联
 - **图片识别**：支持 UI 设计稿、原型图、流程图等图片需求
 
@@ -62,11 +64,13 @@ requirements/
 | 阶段 | 行为 | 是否需要操作 |
 |------|------|-------------|
 | 读取需求 | 扫描 requirements/ 下所有文件 | 自动 |
-| 解析需求 | 识别模块、需求、规则 | 确认摘要 |
+| 拉取基线 | 确认项目后拉取全量用例做对比基线 | 确认拉取/仅相关模块/跳过 |
+| 解析需求 | 识别模块、需求、规则，对比基线分类新增/修改/复用；需求明确删功能时识别废弃用例 | 确认摘要 |
 | 质量预审 | 检查覆盖率和优先级分布 | 有问题时询问 |
-| 生成文档 | 输出 JSON + XMind | 自动 |
+| 生成文档 | 输出 JSON + XMind（仅新增/修改增量） | 自动 |
 | 上传确认 | 展示目标项目，提醒上传去向后询问 | 确认/更换项目/跳过 |
-| 需求关联 | 上传后询问是否创建版本同名需求并关联用例 | 选择是/否 |
+| 需求关联 | 上传后询问是否创建版本同名需求并关联本次增量用例 | 选择是/否 |
+| 废弃删除 | 有废弃候选时逐条展示（标题+caseId+需求依据），确认后才删除 | 全部删/部分删/保留 |
 
 ### 第三步：获取结果
 
@@ -125,7 +129,9 @@ skill目录/
 │   ├── ms.py                  # Mega CLI
 │   ├── ms.sh                  # Mega CLI (Shell)
 │   ├── ms_case_import.py      # 用例导入（成功后记录用例ID）
-│   ├── ms_demand_create.py    # 创建需求（迭代）并关联用例
+│   ├── ms_case_delete.py      # 废弃用例删除（默认dry-run，确认后--yes）
+│   ├── knowledge_build.py     # 知识库结构聚合（基线+需求来源→蒸馏中间件）
+│   ├── ms_demand_create.py    # 创建需求（迭代）并关联本次增量用例
 │   ├── ms_auto_upload.py      # 自动上传定位
 │   ├── ms_batch.py            # 批量写入
 │   ├── ms_generate.py         # AI 草稿生成
@@ -163,6 +169,23 @@ skill目录/
 清除记忆          # 重置所有记忆（慎用）
 ```
 
+### 项目知识库
+
+说「构建项目知识库」，工具会把需求点（各版本 requirements）+ 全量用例（基线）蒸馏为模块知识卡片，存 `.memory/knowledge/`：
+
+```bash
+# K1 结构聚合（模块分组/用例统计/需求来源清单）
+python scripts/knowledge_build.py [--project-id <id>]
+
+# K2/K3 由 AI 逐模块蒸馏卡片 → 你审查确认
+
+# K4 确认后标记生效（之后生成自动参考）
+python scripts/knowledge_build.py --mark-distilled "<模块路径key>"
+python scripts/knowledge_build.py --show
+```
+
+卡片含功能清单、需求点（带版本来源）、业务规则、需求↔用例追溯、覆盖缺口、术语坑点；基线更新后旧卡片自动标过期，仅重蒸馏过期模块。详见 `references/KNOWLEDGE-BASE.md`。
+
 ---
 
 ## 反馈与学习
@@ -173,6 +196,7 @@ skill目录/
 |--------|---------|
 | "这条用例逻辑不对" | 重新生成 + 记录歧义模式 |
 | "P3 太多了" | 询问是否调整默认优先级分布 |
+| "这个功能下线了，对应用例删掉" | 识别废弃用例（整条废弃→删除清单，部分步骤→修改），逐条确认后删除 |
 | "还缺并发场景" | 增补用例 + 记录常见遗漏 |
 | "这里应该叫 XXX" | 询问是否写入术语表 |
 | "步骤太细，合并一下" | 询问是否记住粒度偏好 |
@@ -203,6 +227,19 @@ python scripts/ms.py reviewed-summary <projectId>
 python scripts/ms.py case-report-md <projectId> <caseId>
 ```
 
+### 拉取项目基线（生成前）
+
+```bash
+# 拉取项目全量功能用例做基线，沉淀到 .memory/case-baseline.json
+python scripts/ms_case_pull.py <projectId> --version <version>
+
+# 仅拉相关模块（更快）
+python scripts/ms_case_pull.py <projectId> --version <version> --module <模块名>
+
+# 查看已沉淀的基线概要
+python scripts/memory_manager.py --action read-baseline --project . --project-id <projectId>
+```
+
 ### 上传用例
 
 ```bash
@@ -219,7 +256,10 @@ python scripts/ms_auto_upload.py --file v2.3.6/docs/tmp/cases_20260609160000.jso
 # 以 XMind 用例文档为准解析为 Mega 导入格式（编写完用例后执行）
 python scripts/xmind_to_ms.py <version>/test-docs/testcases_<时间戳>.xmind <version>/docs/tmp/tmp_import.json
 
-# 导入到 Mega
+# 修改回写前验证更新接口（可选）
+python scripts/ms_case_import.py <projectId> --probe-update <caseId>
+
+# 导入到 Mega（新增 add / 修改 update，按 caseId 自动路由）
 python scripts/ms_case_import.py <projectId> <templateId> <version>/docs/tmp/tmp_import.json
 
 # 标记已上传（写入所属版本的 <version>/.upload_cache.json，缓存按版本隔离）
@@ -229,9 +269,28 @@ python scripts/ms_auto_upload.py --mark-uploaded <version>/docs/tmp/cases_<时�
 上传成功后，用例ID（取自响应的 `$.data.id`）自动记录到 `tmp_import_case_ids.json`，随后询问是否创建版本同名需求并关联用例：
 
 ```bash
-# 创建需求并关联用例（不做名称查重）
+# 创建需求并关联本次增量用例（不做名称查重）
 python scripts/ms_demand_create.py <projectId> <版本号> --case-ids-file <version>/docs/tmp/tmp_import_case_ids.json
 ```
+
+> 需求只关联本次上传的增量用例（新增+修改）；最新全量用例在平台用例列表查看，不重复进需求。
+
+### 删除废弃用例（需求删除功能后）
+
+需求明确声明移除某功能时，生成阶段会反向识别基线中的废弃用例：整条验证目标失效→删除候选；仅部分步骤失效→走修改回写。删除候选写入 `<version>/docs/tmp/deprecated_cases_<时间戳>.json`，**先识别、用户确认后才删除**：
+
+```bash
+# 第一步：dry-run 核对（逐条回读平台详情，不发起任何删除）
+python scripts/ms_case_delete.py <projectId> <version>/docs/tmp/deprecated_cases_<时间戳>.json
+
+# 第二步：用户逐条确认后执行删除（遇失败即熔断，剩余转 *_pending_deletes.json）
+python scripts/ms_case_delete.py <projectId> <version>/docs/tmp/deprecated_cases_<时间戳>.json --yes
+
+# 单条手动删除
+python scripts/ms.py functional-case delete <caseId>
+```
+
+删除成功后自动同步 `.memory/case-baseline.json`，结果写入 `*_delete_report.json`。删除接口默认 `GET /functional/case/delete/{id}`，路径/方法可用 `MEGA_FUNCTIONAL_CASE_DELETE_PATH` / `MEGA_FUNCTIONAL_CASE_DELETE_METHOD` 覆盖。
 
 ### 评审与缺陷查询
 

@@ -3,6 +3,7 @@
 
 直接调用 /case/demand/add，selectIds 关联用例，不做名称查重。
 name 传版本号（如 v2.4.0）；totalCount 自动查询用例列表总数（非 selectIds 条数）。
+需求只关联本次上传的增量用例（新增+修改）；最新全量用例在平台用例列表查看。
 
 用例ID来源二选一：
   --case-ids-file <file>   读取 ms_case_import.py 生成的 *_case_ids.json
@@ -22,6 +23,13 @@ import urllib.request
 import urllib.error
 import subprocess
 from pathlib import Path
+
+# Windows GBK 控制台兼容：✅/❌ 等字符无法编码时替换输出，避免 UnicodeEncodeError 中断
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors='replace')
+    except (AttributeError, ValueError):
+        pass
 
 try:
     from dotenv import load_dotenv

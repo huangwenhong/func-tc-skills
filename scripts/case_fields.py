@@ -6,6 +6,7 @@ XMind 用例节点用语义前缀标记字段类型：
 
     tc: 用例标题      tc-P1: 带优先级的用例标题
     pc: 前置条件      rc: 备注      tag: 标签
+    id: 平台用例ID（仅“修改”用例携带，标记该用例对应平台已有用例）
 
 这些前缀由脚本在生成 XMind 时统一添加，**不属于 JSON 字段值本身**。
 本模块提供幂等的剥离与折叠能力，避免上游把前缀写进字段值后叠加成
@@ -23,6 +24,8 @@ PREFIX_TC = 'tc'
 PREFIX_PC = 'pc'
 PREFIX_RC = 'rc'
 PREFIX_TAG = 'tag'
+# 平台用例ID 节点前缀：修改用例携带 id:<平台用例ID>，新增用例不带
+PREFIX_ID = 'id'
 
 # JSON 字段名 → 对应的 XMind 前缀（含 convert_format 输出的英文别名）
 FIELD_PREFIX_MAP = {
@@ -43,7 +46,7 @@ _TAG_SPLIT_RE = re.compile(r'[,，;；、]')
 
 # tc 前缀允许带优先级后缀：tc: / tc-P1: / tc - p2 ：
 _TC_PREFIX_RE = r'tc(?:\s*-\s*p[0-4])?'
-_ANY_PREFIX_RE = r'(?:%s|pc|rc|tag)' % _TC_PREFIX_RE
+_ANY_PREFIX_RE = r'(?:%s|pc|rc|tag|id)' % _TC_PREFIX_RE
 
 
 def _pattern_for(prefix: str):

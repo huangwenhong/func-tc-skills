@@ -12,10 +12,12 @@ Input format:
     "steps": ["step1", "step2"],
     "expected": ["expected1", "expected2"],
     "remark": "...",
-    "tags": ["PC", "冒烟"]
+    "tags": ["PC", "冒烟"],
+    "caseId": ""
   }
 ]
 
+caseId 非空→修改（走 /functional/case/update，先读详情合并保留其它字段）；为空→新增（走 /functional/case/add）。
 tags 兼容数组、逗号分隔字符串与 JSON 数组字符串，缺失时为空数组。
 precondition 若误带 pc: 前缀会被幂等剥离。
 level（P0-P3）写入 customFields 的“用例等级”字段，其 fieldId 从项目模板
@@ -40,6 +42,13 @@ import subprocess
 import uuid
 import time
 from pathlib import Path
+
+# Windows GBK 控制台兼容：✅/❌ 等字符无法编码时替换输出，避免 UnicodeEncodeError 中断
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors='replace')
+    except (AttributeError, ValueError):
+        pass
 
 try:
     from dotenv import load_dotenv
@@ -74,6 +83,10 @@ TEMPLATE_FIELD_PATH = os.environ.get(
     'MEGA_FUNCTIONAL_TEMPLATE_FIELD_PATH',
     '/functional/case/default/template/field/{projectId}',
 )
+
+# 功能用例更新接口（修改回写）；不同实例路径可能不同，支持 env 覆盖
+UPDATE_PATH = os.environ.get('MEGA_FUNCTIONAL_CASE_UPDATE_PATH', '/functional/case/update')
+DETAIL_PATH = os.environ.get('MEGA_FUNCTIONAL_CASE_DETAIL_PATH', '/functional/case/detail/{id}')
 
 # 模板字段接口未定位到等级字段时的兜底 fieldId
 _FALLBACK_LEVEL_FIELD_ID = '910052030439424'
@@ -449,15 +462,17 @@ def convert_case(item: dict, project_id: str, template_id: str, version_id: str)
         'customFields': [build_level_custom_field(project_id, level)],
         'tags': parse_tags(item.get('tags')),
         '_module_path': module_path,  # temporary, removed before sending
+        '_case_id': _text(item.get('caseId')),  # 平台用例ID，非空→走 update
     }
 
 
-def create_case_via_curl(case_body: dict):
-    """Create a functional case via multipart/form-data using curl."""
+def _post_case_multipart(case_body: dict, path: str):
+    """以 multipart/form-data 通过 curl 提交用例到指定接口（add/update 共用）。"""
     import tempfile
 
     # Remove internal fields
     case_body.pop('_module_path', None)
+    case_body.pop('_case_id', None)
 
     with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False, encoding='utf-8') as f:
         json.dump(case_body, f, ensure_ascii=False)
@@ -470,7 +485,7 @@ def create_case_via_curl(case_body: dict):
             '-H', f'accessKey: {AK}',
             '-H', f'signature: {sig}',
             '-F', f'request=@{json_file};type=application/json',
-            f'{BASE_URL}/functional/case/add',
+            f'{BASE_URL}{path}',
         ]
         result = subprocess.run(curl_cmd, capture_output=True, timeout=30)
         if result.stdout:
@@ -480,6 +495,16 @@ def create_case_via_curl(case_body: dict):
         return {'error': str(e), 'data': None}
     finally:
         os.unlink(json_file)
+
+
+def create_case_via_curl(case_body: dict):
+    """Create a functional case via multipart/form-data using curl."""
+    return _post_case_multipart(case_body, '/functional/case/add')
+
+
+def update_case_via_curl(case_body: dict):
+    """Update an existing functional case（body 必须含平台 id）。"""
+    return _post_case_multipart(case_body, UPDATE_PATH)
 
 
 def extract_case_id(resp):
@@ -492,6 +517,106 @@ def extract_case_id(resp):
     if isinstance(d, (str, int)):
         return str(d)
     return resp.get('id')
+
+
+def fetch_case_detail(case_id: str):
+    """读取平台用例详情（修改回写前用于合并保留其它字段）。"""
+    r = request_json('GET', DETAIL_PATH.replace('{id}', case_id))
+    return r.get('data') if isinstance(r, dict) else None
+
+
+def _as_list(value):
+    """customFields 兼容数组与 JSON 字符串。"""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value or '[]')
+        except ValueError:
+            return []
+    return value if isinstance(value, list) else []
+
+
+def merge_custom_fields(existing_fields, new_fields):
+    """保留平台已有其它自定义字段，仅按 fieldId 覆盖/追加本流程管理的字段（等级）。"""
+    new_by_id = {}
+    for f in _as_list(new_fields):
+        if isinstance(f, dict):
+            fid = _text(f.get('fieldId') or f.get('id'))
+            if fid:
+                new_by_id[fid] = f
+    result, seen = [], set()
+    for f in _as_list(existing_fields):
+        if not isinstance(f, dict):
+            continue
+        fid = _text(f.get('fieldId') or f.get('id'))
+        if fid in new_by_id:
+            result.append(new_by_id[fid])
+            seen.add(fid)
+        else:
+            result.append(f)
+    for fid, f in new_by_id.items():
+        if fid not in seen:
+            result.append(f)
+    return result
+
+
+def merge_for_update(existing: dict, new_body: dict) -> dict:
+    """以 add 同构报文为基础，回填平台 id，并保留 existing 中本流程不管理的字段。
+
+    只覆盖 name/steps/prerequisite/remark/tags/moduleId/等级 等管理字段，
+    其它 customFields、description、附件等沿用平台已有值，避免整条覆盖丢字段。
+    """
+    body = copy.deepcopy(new_body)
+    body.pop('_module_path', None)
+    case_id = body.pop('_case_id', '')
+    body['id'] = case_id or (existing or {}).get('id')
+    if isinstance(existing, dict):
+        for key in ('description', 'textDescription', 'expectedResult', 'attachments'):
+            if key in existing and key not in body:
+                body[key] = existing[key]
+        body['customFields'] = merge_custom_fields(existing.get('customFields'), new_body.get('customFields'))
+        for key in ('versionId', 'templateId'):
+            if not body.get(key) and existing.get(key):
+                body[key] = existing[key]
+    return body
+
+
+def body_from_detail(d: dict) -> dict:
+    """把平台详情映射为 add 同构报文（用于 --probe-update 的原内容回写探测）。"""
+    return {
+        'projectId': d.get('projectId'),
+        'templateId': d.get('templateId'),
+        'versionId': d.get('versionId'),
+        'moduleId': d.get('moduleId'),
+        'name': d.get('name'),
+        'caseEditType': d.get('caseEditType') or 'STEP',
+        'steps': d.get('steps') or '[]',
+        'prerequisite': d.get('prerequisite') or '',
+        'remark': d.get('remark') or d.get('description') or '',
+        'tags': d.get('tags') or [],
+        'customFields': _as_list(d.get('customFields')),
+        '_case_id': _text(d.get('id')),
+    }
+
+
+def probe_update(project_id: str, case_id: str):
+    """探测更新接口：detail → 原内容 update → detail 比对，打印接口是否可用。"""
+    existing = fetch_case_detail(case_id)
+    if not isinstance(existing, dict) or not existing:
+        die(f'无法读取用例 {case_id} 详情，探测中止')
+    body = merge_for_update(existing, body_from_detail(existing))
+    print(f'探测更新接口: {UPDATE_PATH}（用例 {case_id}，原内容回写）', file=sys.stderr)
+    r = update_case_via_curl(body)
+    ok = isinstance(r, dict) and r.get('code') == 100200
+    after = fetch_case_detail(case_id) or {}
+    same_name = (after.get('name') == existing.get('name'))
+    if ok:
+        print(f'✅ 更新接口可用: code=100200，回读标题一致={same_name}', file=sys.stderr)
+    else:
+        msg = (r or {}).get('message', (r or {}).get('error', str(r)))
+        print(f'❌ 更新接口不可用: {msg}', file=sys.stderr)
+        print('   如路径不同，请设置 MEGA_FUNCTIONAL_CASE_UPDATE_PATH 后重试。', file=sys.stderr)
+    print(json.dumps(r, ensure_ascii=False, indent=2))
+    return ok
 
 
 def plan_module_path(tree: list, parts: list):
@@ -509,6 +634,20 @@ def plan_module_path(tree: list, parts: list):
 
 def main():
     args = sys.argv[1:]
+
+    # 探测更新接口（修改回写前置验证）: ms_case_import.py <projectId> --probe-update <caseId>
+    if '--probe-update' in args:
+        idx = args.index('--probe-update')
+        if idx + 1 >= len(args):
+            die(f'用法: {sys.argv[0]} <projectId> --probe-update <caseId>')
+        probe_case_id = args[idx + 1]
+        rest = args[:idx] + args[idx + 2:]
+        probe_pos = [a for a in rest if not a.startswith('--')]
+        if not probe_pos:
+            die(f'用法: {sys.argv[0]} <projectId> --probe-update <caseId>')
+        probe_update(probe_pos[0], probe_case_id)
+        return
+
     flags = [a for a in args if a.startswith('--')]
     pos = [a for a in args if not a.startswith('--')]
 
@@ -535,16 +674,14 @@ def main():
         return
 
     if len(pos) != 3:
-        die(f'用法: {sys.argv[0]} <projectId> <templateId> <json-file> [--plan] | <projectId> --dump-tree | <projectId> --dump-fields')
+        die(f'用法: {sys.argv[0]} <projectId> <templateId> <json-file> [--plan] | <projectId> --dump-tree | <projectId> --dump-fields | <projectId> --probe-update <caseId>')
 
     project_id, template_id, file_path = pos
 
     # Resolve version ID
     version_id = os.environ.get('MEGA_DEFAULT_VERSION_ID', '')
     if not version_id:
-        # Try to get from project's existing data
-        version_id = '910034850570286'  # fallback for project 910017670701056
-        print(f'警告: 使用默认 versionId ({version_id})', file=sys.stderr)
+        print('警告: 未设置 MEGA_DEFAULT_VERSION_ID，versionId 传空；如平台要求指定版本，请设置该环境变量', file=sys.stderr)
 
     # Load cases
     data = json.loads(Path(file_path).read_text(encoding='utf-8'))
@@ -569,6 +706,8 @@ def main():
                 f'模块 {parts} → 平台已存在 {existing or "无"}；待创建 {missing or "无"}',
                 file=sys.stderr,
             )
+        n_update = sum(1 for it in data if _text(it.get('caseId')))
+        print(f'变更分类: 新增 {len(data) - n_update} | 修改 {n_update}', file=sys.stderr)
         return
 
     # Module path cache: path_str → module_id
@@ -587,30 +726,67 @@ def main():
         case['moduleId'] = module_cache[cache_key]
         converted.append(case)
 
-    # Import cases
-    success = 0
-    fail = 0
+    # Import cases：caseId 非空→update（修改），否则→add（新增）
+    add_success = add_fail = 0
+    upd_success = upd_fail = 0
     results = []
-    case_ids = []
+    created_ids = []
+    updated_ids = []
     first_created = None
+    update_enabled = True
+    probe_done = False
+    fallback_updates = []  # 更新接口不可用时，待手动处理的修改清单
+
     for i, case in enumerate(converted):
         expected_level = case['customFields'][0]['value']
-        r = create_case_via_curl(case)
-        ok = r.get('code') == 100200
-        if ok:
-            success += 1
-            cid = extract_case_id(r)
-            if cid:
-                case_ids.append(str(cid))
+        platform_id = case.get('_case_id')
+        if platform_id:
+            # 修改：先读详情合并保留其它字段，再 update
+            if not update_enabled:
+                fallback_updates.append(case)
+                results.append({'skipped': 'update-disabled', 'id': platform_id, 'name': case['name']})
+                continue
+            existing = fetch_case_detail(platform_id)
+            body = merge_for_update(existing, case)
+            r = update_case_via_curl(body)
+            ok = isinstance(r, dict) and r.get('code') == 100200
+            if not probe_done:
+                probe_done = True
+                if not ok:
+                    update_enabled = False
+                    msg = (r or {}).get('message', (r or {}).get('error', str(r)))
+                    print(f'\n⚠️ 更新接口探测失败（{UPDATE_PATH}）：{msg}', file=sys.stderr)
+                    print('   已停止修改回写，剩余修改用例转入“修改清单”供手动处理；新增用例不受影响。', file=sys.stderr)
+                    print('   可执行 --probe-update <caseId> 核对接口，或设置 MEGA_FUNCTIONAL_CASE_UPDATE_PATH。', file=sys.stderr)
+            if ok:
+                upd_success += 1
+                updated_ids.append(str(platform_id))
                 if first_created is None:
-                    first_created = (str(cid), expected_level)
+                    first_created = (str(platform_id), expected_level)
+            else:
+                upd_fail += 1
+                msg = (r or {}).get('message', (r or {}).get('error', str(r)))
+                print(f'  [{i+1}] UPDATE FAIL: {case["name"][:60]} — {msg}', file=sys.stderr)
+                if not update_enabled:
+                    fallback_updates.append(case)
+            results.append(r)
         else:
-            fail += 1
-            msg = r.get('message', r.get('error', str(r)))
-            print(f'  [{i+1}] FAIL: {case["name"][:60]} — {msg}', file=sys.stderr)
-        results.append(r)
+            r = create_case_via_curl(case)
+            ok = isinstance(r, dict) and r.get('code') == 100200
+            if ok:
+                add_success += 1
+                cid = extract_case_id(r)
+                if cid:
+                    created_ids.append(str(cid))
+                    if first_created is None:
+                        first_created = (str(cid), expected_level)
+            else:
+                add_fail += 1
+                msg = (r or {}).get('message', (r or {}).get('error', str(r)))
+                print(f'  [{i+1}] ADD FAIL: {case["name"][:60]} — {msg}', file=sys.stderr)
+            results.append(r)
 
-    print(f'\n导入完成: 成功 {success}, 失败 {fail}', file=sys.stderr)
+    print(f'\n导入完成: 新增 成功 {add_success}/失败 {add_fail}，修改 成功 {upd_success}/失败 {upd_fail}', file=sys.stderr)
 
     # 抽样回读用例详情，确认等级真的落了库（失败不影响已完成的导入）
     if first_created:
@@ -619,16 +795,35 @@ def main():
         except Exception as e:
             print(f'warning: 等级校验失败: {e}', file=sys.stderr)
 
-    # 记录用例ID，供后续关联需求使用（demand create 的 selectIds）
+    # 更新接口不可用时，输出修改清单供手动处理
+    if fallback_updates:
+        fallback_file = Path(file_path).with_suffix('').with_name(Path(file_path).stem + '_pending_updates.json')
+        pending = [{
+            'caseId': c.get('_case_id'),
+            'module': c.get('_module_path'),
+            'title': c.get('name'),
+            'level': (c.get('customFields') or [{}])[0].get('value'),
+            'prerequisite': c.get('prerequisite'),
+            'steps': json.loads(c.get('steps') or '[]'),
+            'remark': c.get('remark'),
+            'tags': c.get('tags'),
+        } for c in fallback_updates]
+        fallback_file.write_text(json.dumps(pending, ensure_ascii=False, indent=2), encoding='utf-8')
+        print(f'修改清单（更新接口不可用，需手动处理 {len(pending)} 条）: {fallback_file}', file=sys.stderr)
+
+    # 记录用例ID（新建+修改），供后续关联需求使用（demand create 的 selectIds）
+    case_ids = created_ids + updated_ids
     if case_ids:
         ids_file = Path(file_path).with_suffix('').with_name(Path(file_path).stem + '_case_ids.json')
         ids_file.write_text(json.dumps({
             'projectId': project_id,
             'versionId': version_id,
             'caseIds': case_ids,
+            'created': created_ids,
+            'updated': updated_ids,
             'total': len(case_ids),
         }, ensure_ascii=False, indent=2), encoding='utf-8')
-        print(f'用例ID清单: {ids_file}（共 {len(case_ids)} 条）', file=sys.stderr)
+        print(f'用例ID清单: {ids_file}（新增 {len(created_ids)} + 修改 {len(updated_ids)} = {len(case_ids)} 条）', file=sys.stderr)
     else:
         print('警告: 未从响应中解析到用例ID，无法自动关联需求', file=sys.stderr)
 

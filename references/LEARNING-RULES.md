@@ -57,6 +57,31 @@
 
 ---
 
+## 基线沉淀与历史用例参考
+
+### 触发条件
+- 每次生成前（Phase 1.5）确认拉取项目全量用例基线
+
+### 沉淀流程
+```
+确认拉取 → ms_case_pull.py 分页拉全量 + 逐条详情
+    ↓
+归一化为基线记录（caseId/module/title/level/steps/expected/...）
+    ↓
+写入 .memory/case-baseline.json（按 projectId 刷新，跨版本共享）
+    ↓
+后续生成参考历史用例：对比分类新增/修改/复用（需求明确删功能时反向识别废弃用例）
+```
+
+### 学习要点
+- **基线即项目经验**：平台已有用例是项目最权威的测试资产，生成时优先复用，避免重复造用例
+- **历史用例参考**：解析需求时按相关模块 narrowing 基线，命中且无需变化的归为复用
+- **修改可追溯**：修改用例携带平台 caseId，回写后下次拉取基线会包含最新内容，形成闭环
+- **废弃可清理**：需求明确删功能时，整条废弃的用例经用户确认后删除（Phase 5.8），仅部分步骤废弃的走修改；“需求没提到”不得推断为废弃
+- **刷新时机**：每次 Phase 1.5 拉取都会刷新对应 projectId 的基线；上传新增/修改后平台已变化，下次拉取自动同步；删除成功后 `ms_case_delete.py` 即时从基线移除已删用例
+
+---
+
 ## 用户反馈学习
 
 ### 反馈类型
@@ -100,3 +125,5 @@
 | `清除记忆` | `memory_manager.py clear --project $SKILL_ROOT` | 重置所有学习数据 |
 | `显示学习记录` | `memory_manager.py read --project $SKILL_ROOT` | 查看历史生成与偏好 |
 | `查找歧义` | `memory_manager.py find-ambiguity --project $SKILL_ROOT --keyword <词>` | 查询已记录的歧义处理 |
+| `拉取基线` | `ms_case_pull.py <projectId> --version <version>` | 刷新项目全量用例基线 |
+| `查看基线` | `memory_manager.py read-baseline --project-id <projectId>` | 查看基线概要/详情 |

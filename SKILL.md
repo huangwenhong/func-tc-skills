@@ -1,6 +1,6 @@
 ---
 name: test-manage
-description: 端到端测试管理平台。从需求文档生成测试用例（JSON + XMind），并可上传到 Mega 测试平台。支持查询、评审、缺陷关联。当用户提到"生成测试用例"、"上传用例"、"查询用例"、"初始化"时触发。
+description: 端到端测试管理平台。先拉取项目全量用例做基线，再对比需求点增量生成“新增/修改”测试用例（JSON + XMind），自动回写 Mega 测试平台；需求删除功能时识别废弃用例，用户确认后删除。支持查询、评审、缺陷关联。当用户提到"生成测试用例"、"上传用例"、"查询用例"、"初始化"时触发。
 environment:
   required:
     - MEGA_BASE_URL
@@ -57,10 +57,12 @@ security:
 
 ## 核心能力
 
+- **基线增量**：先拉取项目全量用例做基线，对比需求点只生成“新增/修改”，沉淀项目经验供后续参考；需求删功能时反向识别废弃用例，整条废弃走删除（用户确认后）、部分步骤废弃走修改
 - **深度解析**：4 种测试设计方法（EP/BVA/ST/EG）系统性覆盖需求
 - **质量内建**：覆盖率验证 + 优先级分布检查 + 自检门禁，生成前拦截缺陷
 - **需求追溯**：自动建立需求↔用例双向追溯矩阵，量化覆盖率
 - **自主学习**：持久化记忆 + 历史趋势分析 + 歧义决策复用，越用越准
+- **知识沉淀**：需求点 + 全量用例蒸馏为模块知识卡片（.memory/knowledge/），用户确认后供生成复用
 - **平台集成**：自动上传用例到 Mega，支持查询/评审/缺陷关联
 - **交互式确认**：快速模式，关键节点人工把关
 
@@ -86,12 +88,15 @@ security:
 
 | 检查点 | 阶段 | 行为 |
 |--------|------|------|
+| **基线拉取确认** | **Phase 1.5** | **确定项目，确认拉取该项目全量用例做基线** |
 | 解析确认 | Phase 2.5 | 摘要 + 有问题时询问 |
 | 歧义处理 | Phase 2.6 | 仅关键歧义 |
-| 生成预览 | Phase 2.8 | 统计数据 |
+| 生成预览 | Phase 2.8 | 新增/修改/复用统计 |
 | **用例审查** | **Phase 3.5** | **交付 XMind，用户在 XMind 中手动调整后确认；上传以调整后的 XMind 为准** |
 | 上传确认 | Phase 5.2 | 展示目标项目，询问是否上传 |
-| 需求关联确认 | Phase 5.7 | 询问是否创建版本同名需求并关联用例 |
+| 需求关联确认 | Phase 5.7 | 询问是否创建版本同名需求并关联本次增量用例 |
+| **废弃用例删除确认** | **Phase 5.8** | **逐条展示删除候选（标题+caseId+需求依据），用户确认后才执行删除** |
+| 知识审查 | K3 | 知识卡片摘要展示，用户审查确认后才标记生效 |
 
 ## 测试设计方法
 
@@ -139,7 +144,9 @@ EP 等价类划分 → BVA 边界值分析 → ST 场景法 → EG 错误推测
 ├── terminology.json          # 领域术语库（自动学习 + 手动补充）
 ├── generation-history.json   # 生成历史（质量趋势分析）
 ├── user-preferences.json     # 用户偏好（交互模式、默认标签）
-└── ambiguity-decisions.json  # 歧义决策记录（避免重复询问）
+├── ambiguity-decisions.json  # 歧义决策记录（避免重复询问）
+├── case-baseline.json        # 项目全量用例基线（增量对比参照，跨版本共享）
+└── knowledge/                # 项目知识库（模块卡片+索引，蒸馏自需求点+全量用例）
 ```
 
 **核心机制**：
@@ -221,10 +228,59 @@ python scripts/memory_manager.py --action init --project .
 1. **XMind 预处理**：扫描 `<version>/requirements/` 目录下所有 `.xmind` 文件，调用 `python scripts/xmind_to_md.py <xmind路径>` 转换为同名的 `.md` 文件（已存在同名 `.md` 且比 `.xmind` 新则跳过）
 2. 直接读取 `<version>/requirements/` 目录下所有 `.md` 文件，按文件名排序，文件间以 `---` 分隔，拼接为完整需求文本
 3. 读取 `<version>/requirements/` 目录下所有图片文件（`.png`、`.jpg`、`.jpeg`、`.gif`、`.webp`、`.bmp`、`.svg`），与需求文本一起作为多模态输入
-4. 以上述内容进入 Phase 2 解析
+4. 以上述内容进入 Phase 1.5 基线拉取
+
+### Phase 1.5: 【检查点0】确认并拉取项目全量用例基线
+
+> 生成前必须先建立基线：拉取目标项目的全量用例，作为对比生成“新增/修改”的参照，并沉淀为项目经验。
+
+#### 1.5.1 校验 API 配置
+
+同 Phase 5.0 检查 `.env`（MEGA_BASE_URL / MEGA_ACCESS_KEY / MEGA_SECRET_KEY）。
+- 未配置：提示用户先填写；或询问是否**降级**（跳过基线，本次全部按“新增”生成、不产出“修改”）。用户同意降级则跳到 Phase 2。
+
+#### 1.5.2 确定目标项目
+
+```bash
+python scripts/ms.py project list
+```
+- 优先使用 `MEGA_PROJECT_ID`；未设置则查询项目列表让用户选择（仅一个项目时直接采用）。
+- **项目选择在此完成**，Phase 5.1 复用同一项目，不再重复选择。
+
+#### 1.5.3 确认拉取全量基线（AskUserQuestion）
+
+向用户展示并确认：
+
+```markdown
+将拉取项目「<项目名称>」(ID: <projectId>) 的**全量功能用例**作为基线，
+用于对比当前需求点，增量生成“新增/修改”用例。
+
+是否拉取？
+1. 是，拉取全量用例做基线
+2. 仅拉取相关模块（指定模块名，加快速度）
+3. 跳过基线（全部按新增生成，不产出修改）
+```
+
+#### 1.5.4 执行拉取并沉淀
+
+用户确认后执行：
+
+```bash
+python scripts/ms_case_pull.py <projectId> --version <version>
+# 仅相关模块： python scripts/ms_case_pull.py <projectId> --version <version> --module <模块名>
+```
+
+产物：
+- `<version>/docs/tmp/baseline_<时间戳>.json`（全量基线）
+- `<version>/docs/tmp/baseline_index_<时间戳>.json`（紧凑索引：模块路径→用例摘要）
+- `.memory/case-baseline.json`（按 projectId 刷新，跨版本共享的项目经验）
+
+展示基线规模：`基线用例 X 条 | 模块 Y 个`。随后进入 Phase 2，解析时参考基线与历史用例。
 
 ### Phase 2: 解析需求
 1. **加载记忆并应用**：
+   - 读取 `case-baseline.json`（或本次 `baseline_<时间戳>.json`）→ 按当前需求相关模块 narrowing 基线，作为对比参照
+   - 读取 `knowledge/knowledge-index.json` → 加载相关模块 `distilled` 知识卡片（功能清单/业务规则/坑点/追溯）辅助解析与匹配；`stale` 卡片参考时提示更新（详见 [KNOWLEDGE-BASE.md](references/KNOWLEDGE-BASE.md)）
    - 读取 `terminology.json` → 解析时统一术语
    - 读取 `ambiguity-decisions.json` → 相似歧义自动复用历史决策
    - 读取 `generation-history.json` → 提取历史优先级分布作为基线，识别历史常见遗漏场景类型并主动补充
@@ -235,9 +291,14 @@ python scripts/memory_manager.py --action init --project .
 5. **去重扫描**：不同方法产生的用例可能语义重复，合并等价用例
    - **状态变体去重**：若某条规则已被一个清晰的用例验证，不要再以"不同数据状态"为由生成同等验证目标的变体用例
    - **场景修饰词变体去重**：不要在已有用例的基础上，通过添加"混合时""同时存在时"等场景修饰词生成新用例
-6. **歧义检测**：识别不明确的需求描述；与 `ambiguity-decisions.json` 比对
-7. **覆盖率预计算**：统计需求→用例映射，标记未覆盖需求
-8. 参考 [PARSING-RULES.md](references/PARSING-RULES.md)
+6. **基线对比与变更分类**（详见 [PARSING-RULES.md](references/PARSING-RULES.md)「基线对比与变更分类」）：先把与基线语义等价的候选用例去重（不重复新增），再按“模块路径 + 标题语义 + 步骤/预期重叠”匹配 narrowing 后的基线：
+   - 命中且内容仍满足新需求 → **复用**（不变，不输出、不上传，仅计入覆盖率）
+   - 命中但需按新需求调整内容 → **修改**（携带基线 `caseId`，输出新内容；**仅部分步骤/预期被需求删除时也走修改**：删去相关步骤并重新编号）
+   - 未命中 → **新增**
+   - **反向对比识别废弃用例**：仅当需求**明确声明移除**某功能（删除/下线/不再支持等）时，检查被删功能所属模块的基线用例：整条验证目标失效 → **删除候选**，写入 `<version>/docs/tmp/deprecated_cases_<时间戳>.json`（含 caseId/标题/需求依据，不进生成管线）；无法确定的列为待确认。“需求没提到”不等于“功能被删除”，禁止据此推断废弃
+7. **歧义检测**：识别不明确的需求描述；与 `ambiguity-decisions.json` 比对
+8. **覆盖率预计算**：统计需求→用例映射（复用/修改/新增均计入覆盖），标记未覆盖需求
+9. 参考 [PARSING-RULES.md](references/PARSING-RULES.md)
 
 ### Phase 2.5: 【检查点1】解析确认
 使用 **AskUserQuestion** 确认解析结果：
@@ -261,32 +322,37 @@ python scripts/memory_manager.py --action init --project .
 
 **质量自检（不通过则修正后再展示）**：
 ```
-□ 覆盖率 ≥ 95%（未覆盖需求列表高亮）
+□ 覆盖率 ≥ 95%（未覆盖需求列表高亮，复用/修改/新增均计入）
 □ P1 占比 10-15%
 □ P2 占比 30-40%
 □ 每条需求至少关联 1 种设计方法
 □ 无需求外编造的场景
-□ 无语义重复用例
-□ 字段值为纯文本（`用例标题`/`前置条件`/`备注`/`标签` 不以 tc:/pc:/rc:/tag: 开头）
+□ 无语义重复用例（含与基线重复）
+□ 修改用例均携带平台 caseId
+□ 删除候选均有需求原文依据且 caseId 来自基线；与修改增量无同一 caseId 冲突
+□ 字段值为纯文本（`用例标题`/`前置条件`/`备注`/`标签` 不以 tc:/pc:/rc:/tag:/id: 开头）
 ```
 
 ```markdown
-将生成 X 条用例 | 覆盖率 ZZ% | P1:X P2:X P3:X P4:X
+将生成 X 条用例（新增 A + 修改 B）| 复用 C 条不变 | 覆盖率 ZZ% | P1:X P2:X P3:X P4:X
+废弃用例候选 D 条（需求删除功能所致，上传后在 Phase 5.8 逐条确认后才删除）
 
 仅在质量自检不通过时询问
 通过则回车继续
 ```
 
+> 有待确认的废弃用例（无法判定整条废弃还是部分修改）时，在此单独列出询问用户；无删除候选时不展示废弃行。
+
 ### Phase 3: 生成文档
 1. **分配优先级**：根据用例类型自动判断 P1-P4
-2. **关联需求ID**：每个用例记录来源需求
+2. **关联需求ID 与变更标记**：每个用例记录来源需求；并按 Phase 2 分类写入 `变更类型`（新增/修改）与 `平台用例ID`（修改必填，取自基线 `caseId`；新增留空）。**删除候选不进本阶段 JSON/XMind**，仅保留在 `deprecated_cases_<时间戳>.json` 删除清单中，Phase 5.8 确认后单独处理
 3. **用例写作规范**：
    - 标题格式：`动作 + 对象 + 条件/场景`，禁用模糊词（"正常""正确"）
    - 步骤粒度：每步只做一件事，步骤只写操作，禁止在步骤中使用"验证""检查"等验证类动词
    - 步骤编号：每条操作以 `N. ` 起始，对应预期结果使用**相同编号**
    - 预期结果：必须可验证，包含具体数据/状态
    - 前置条件：仅当需要特定环境准备时填写
-   - **字段值一律填纯文本**：`tc:`/`pc:`/`rc:`/`tag:` 是 XMind 渲染前缀，由脚本统一添加，禁止写进 JSON 字段值（如 `"前置条件": "pc: 已登录"` 会被脚本剥离并告警）
+   - **字段值一律填纯文本**：`tc:`/`pc:`/`rc:`/`tag:`/`id:` 是 XMind 渲染前缀，由脚本统一添加，禁止写进 JSON 字段值（如 `"前置条件": "pc: 已登录"` 会被脚本剥离并告警）；`平台用例ID` 填纯 ID，脚本渲染为 `id:` 子节点
    - 业务规则扩充（BUSINESS-RULES.md）属于合理推断范围，不受"无编造"约束
    - 应用 `user-preferences.json` 中存储的步骤粒度、标题风格偏好
 4. 将用例组织为 JSON 数组，写入 `<version>/docs/tmp/cases_<时间戳>.json`（14位 `YYYYmmddHHMMSS`）
@@ -311,7 +377,7 @@ python scripts/memory_manager.py --action init --project .
 
 两种调整方式任选：
   1.【推荐】直接在 XMind 中增删改节点，保存后回复“调整完成”/“确认”
-    请保留前缀约定：tc:/tc-P1: 用例标题、pc: 前置条件、rc: 备注、tag: 标签，步骤节点下挂预期结果
+    请保留前缀约定：tc:/tc-P1: 用例标题、pc: 前置条件、rc: 备注、tag: 标签、id: 平台用例ID（修改用例标记，删除该节点即变为新增），步骤节点下挂预期结果
   2. 或把要改的点告诉我，我来改并重新生成 XMind
 
 确认无误后回复“确认”/“上传”，我会解析你最终的 XMind 上传到平台。
@@ -333,16 +399,18 @@ python scripts/memory_manager.py --action init --project .
 
 > 完整学习规则见 [LEARNING-RULES.md](references/LEARNING-RULES.md)
 
-1. **生成历史**：写入 `generation-history.json`
+1. **生成历史**：写入 `generation-history.json`（含新增/修改/复用/删除计数与覆盖率）
 2. **歧义决策**：将 Phase 2.6 中用户的歧义处理决策写入 `ambiguity-decisions.json`
 3. **新术语**：如解析中发现新术语，更新 `terminology.json`
 4. **用户偏好**：保存默认标签等到 `user-preferences.json`
 5. **质量趋势**：与历史记录对比，生成趋势摘要
 6. **沉淀业务规则**：若本次需求涉及新功能类型，追加到 [BUSINESS-RULES.md](references/BUSINESS-RULES.md)
+7. **基线沉淀**：项目全量用例基线已在 Phase 1.5 写入 `.memory/case-baseline.json`；本次新增/修改回写平台后，下次拉取会刷新基线；Phase 5.8 删除成功后 `ms_case_delete.py` 会即时从基线中移除已删用例
+8. **知识库刷新提示**：上传完成后询问是否更新项目知识库；同意则重跑 `knowledge_build.py` 聚合（旧卡片标 stale）→ 仅蒸馏 stale 模块 → 知识审查确认后标记（见 KNOWLEDGE-BASE.md）
 
 ### Phase 5: 上传到 Mega
 
-用户审查确认后，执行以下子流程（先确定目标项目，询问上传时明确提醒上传去向）：
+用户审查确认后，执行以下子流程（目标项目已在 Phase 1.5 确定，询问上传时明确提醒上传去向）：
 
 #### 5.0 校验 API 配置
 
@@ -370,7 +438,9 @@ python scripts/memory_manager.py --action init --project .
 
 校验通过后才继续执行 5.1。
 
-#### 5.1 确定目标项目
+#### 5.1 确定目标项目（复用 Phase 1.5）
+
+复用 Phase 1.5 已选定的项目（拉基线与上传必须是同一项目）。仅当 Phase 1.5 降级跳过基线、尚未选项目时，才在此查询选择：
 ```bash
 python scripts/ms.py project list
 ```
@@ -382,13 +452,14 @@ python scripts/ms.py project list
 上传前**必须**向用户展示用例数量和目标项目，确认后再上传。**数量以当前 XMind 为准**（可先执行 5.4 解析取用例数），不要用旧 JSON 的数量：
 
 ```markdown
-用例已通过审查，共 X 条（以最终 XMind 为准）
+用例已通过审查，共 X 条（新增 A + 修改 B，以最终 XMind 为准）
 
 ⚠️ 当前用例将上传到项目「<项目名称>」(ID: <projectId>)，请确认目标项目无误
+   新增走 add；修改走 update，回写该项目已有用例（caseId 来自本项目基线）
 
 是否上传？
 1. 是，上传到上述项目
-2. 否，更换项目（回到 5.1 重新选择）
+2. 否，更换项目（⚠️ 修改用例的 caseId 属于当前基线项目，更换项目须回到 Phase 1.5 重新拉基线）
 3. 跳过上传
 ```
 
@@ -414,7 +485,8 @@ python scripts/xmind_to_ms.py <version>/test-docs/testcases_<时间戳>.xmind <v
 | 用例节点之上的模块层级 | `module` | **一个节点 = 一层模块**：节点内全部文字原样作为该层模块名，含 `/` 等任意字符也不拆分、不解读、不合并；层级仅由 XMind 父子关系决定，`module` 输出为逐层数组。根节点为版本/需求名占位标签，不计入 |
 | `tc-P1: 用例标题` | `title` | 幂等剥离 `tc:`/`tc-P1:` 前缀，**不含编号前缀** |
 | `tc-P1:` 中的优先级 | `level` | P1→P0, P2→P1, P3→P2, P4→P3；无后缀（`tc:`）按 P2 处理 |
-| 用例在文档中的顺序 | `id` | 按顺序生成 TC001 并累加 |
+| 用例在文档中的顺序 | `id` | 按顺序生成 TC001 并累加（仅用于 remark 前缀，非平台ID） |
+| `id:平台用例ID` 子节点 | `caseId` / `changeType` | 幂等剥离 `id:` 前缀；非空→`changeType=修改`（上传走 update），缺失→`caseId=""`、`changeType=新增`（走 add） |
 | `pc: 前置条件` 子节点 | `precondition` | 幂等剥离 `pc:` 前缀（兼容大小写与全角冒号），无则为 `""` |
 | 步骤子节点 | `steps` | 去掉序号，按顺序提取为数组 |
 | 步骤下的预期子节点 | `expected` | 去掉序号，与步骤对齐提取为数组 |
@@ -425,12 +497,20 @@ python scripts/xmind_to_ms.py <version>/test-docs/testcases_<时间戳>.xmind <v
 
 > ⚠️ **模块名严格以 XMind 为准（硬性约束）**：解析/上传时，模块名称必须逐字照搬 XMind 中对应节点的名称——**不得额外理解语义、不得重新起名、不得合并或拆分模块、不得纠正错别字或统一措辞**。即使发现名称冗余、重复或不规范，也原样保留，一切以用户在 XMind 里的最终命名为准。此约束仅通过 `xmind_to_ms.py` 自动解析落地，禁止手工改写中间 JSON（`tmp_import.json`）里的 `module` 字段。
 
-#### 5.5 上传
+#### 5.5 上传（新增 add / 修改 update）
 ```bash
 python scripts/ms_case_import.py <projectId> <templateId> <version>/docs/tmp/tmp_import.json
 ```
 
-上传成功后，脚本自动从响应的 `$.data.id` 提取用例ID（已确认），写入 `<version>/docs/tmp/tmp_import_case_ids.json`（含 `projectId / caseIds / total`），供 5.7 关联需求使用。若输出中出现"未从响应中解析到用例ID"警告，则跳过 5.7 的自动关联，改用 `functional-case list` 手动获取。
+脚本按 `caseId` 自动路由：`caseId` 为空→新增（`/functional/case/add`）；非空→修改（先 `GET /functional/case/detail/{id}` 合并保留平台其它字段，再 `/functional/case/update`）。
+
+**修改回写前置验证**：批量修改前脚本自动用第一条修改用例探测更新接口；探测失败则停止修改回写、把剩余修改用例输出到 `<version>/docs/tmp/tmp_import_pending_updates.json`（修改清单，供手动处理），新增不受影响。可先单独验证接口：
+```bash
+python scripts/ms_case_import.py <projectId> --probe-update <caseId>
+```
+若更新接口路径不同，设置 `MEGA_FUNCTIONAL_CASE_UPDATE_PATH` 后重试。
+
+上传成功后，脚本把新建与修改的用例ID写入 `<version>/docs/tmp/tmp_import_case_ids.json`（含 `projectId / caseIds / created / updated / total`），供 5.7 关联需求使用。若输出中出现"未从响应中解析到用例ID"警告，则跳过 5.7 的自动关联，改用 `functional-case list` 手动获取。
 
 **用例等级（P0-P3）落库**：等级通过 `customFields` 上传，字段 ID 由脚本从项目模板字段接口（`/functional/case/default/template/field/{projectId}`）动态解析，**不再硬编码**（不同项目模板字段 ID 不同，硬编码会导致等级被平台丢弃、列表不显示）。上传日志会先打印：
 
@@ -459,7 +539,7 @@ python scripts/ms_auto_upload.py --mark-uploaded <version>/docs/tmp/cases_<时�
 上传完成后，向用户展示用例ID记录情况并询问是否创建需求：
 
 ```markdown
-已上传 X 条用例，用例ID已记录到 <version>/docs/tmp/tmp_import_case_ids.json
+已上传 X 条用例（新增 A + 修改 B），用例ID已记录到 <version>/docs/tmp/tmp_import_case_ids.json
 
 是否创建版本同名需求「<version>」并关联这些用例？
 1. 是，创建需求并关联用例
@@ -478,6 +558,55 @@ python scripts/ms_demand_create.py <projectId> <version> --case-ids-file <versio
 | 创建成功 | 展示需求ID与关联用例数 |
 | 失败 | 展示错误信息，询问用户处理方式 |
 
+> 需求只关联本次上传的增量用例（新增+修改）；最新全量用例在平台用例列表查看，不重复进需求。
+
+#### 5.8 废弃用例删除（识别 → 用户确认 → 执行）
+
+> 仅当 Phase 2 产出了删除清单 `deprecated_cases_<时间戳>.json` 时执行；无删除候选则跳过。删除与新增/修改上传相互独立，5.2-5.7 跳过不影响本步。
+
+**第一步：dry-run 核对**（不发起任何删除）：
+```bash
+python scripts/ms_case_delete.py <projectId> <version>/docs/tmp/deprecated_cases_<时间戳>.json
+```
+脚本逐条回读平台详情核对用例存在性，输出待删清单（以平台当前标题为准）。
+
+**第二步：【检查点】用户逐条确认（AskUserQuestion，硬性门禁）**：
+
+```markdown
+需求声明移除了「<被删功能>」，识别到 D 条废弃用例（整条验证目标已失效）：
+
+| # | 用例标题 | caseId | 模块 | 需求依据 |
+|---|---------|--------|------|---------|
+| 1 | <平台当前标题> | <caseId> | <模块路径> | <需求原文摘录> |
+
+另有 M 条用例仅部分步骤涉及被删功能，已按“修改”处理（随本次增量回写，不删除）。
+
+⚠️ 删除不可恢复，目标项目「<项目名称>」(ID: <projectId>)。是否删除？
+1. 是，删除全部 D 条
+2. 部分删除（告知保留哪几条，其余删除）
+3. 否，全部保留（仅记录清单，不删）
+```
+
+处理规则：
+| 用户选择 | 动作 |
+|---|---|
+| 全部删除 | 执行第三步 |
+| 部分删除 | 从清单中剔除用户保留的条目（另存新清单文件）后执行第三步；保留条目不得残留到下次删除 |
+| 全部保留 | 跳过删除，告知清单文件位置供后续手动处理 |
+| 对某条废弃判定有异议 | 回到 Phase 2 重新判定（整条废弃→删除 / 部分步骤→修改），更新清单后再确认 |
+
+**第三步：执行删除**（仅在用户确认后）：
+```bash
+python scripts/ms_case_delete.py <projectId> <version>/docs/tmp/deprecated_cases_<时间戳>.json --yes
+```
+
+脚本行为：逐条调 `/functional/case/delete/{id}`；遇失败即熔断（删除不可恢复），剩余转入 `*_pending_deletes.json` 供手动处理；结果写入 `*_delete_report.json`；成功后自动从 `.memory/case-baseline.json` 移除已删用例。删除接口路径/方法可用 `MEGA_FUNCTIONAL_CASE_DELETE_PATH` / `MEGA_FUNCTIONAL_CASE_DELETE_METHOD` 覆盖（默认 `GET /functional/case/delete/{id}`，需运行时验证）。
+
+完成后展示删除结果（成功/失败/跳过条数）；有失败时展示错误并询问处理方式。单条手动删除可用：
+```bash
+python scripts/ms.py functional-case delete <caseId>
+```
+
 ### Phase 6: 用户反馈学习（上传后可选）
 
 上传后用户仍可提出修改，触发修改 + 重新上传流程：
@@ -486,6 +615,7 @@ python scripts/ms_demand_create.py <projectId> <version> --case-ids-file <versio
 |----------|------|------|
 | 纠正错误 | “这条用例逻辑不对” | 严格修改用例 + 更新文件 + 记录歧义模式 |
 | 删减用例 | “P3 太多了” | 删除指定用例 + 更新文件 + 询问是否调整默认分布 |
+| 功能废弃 | “这个功能下线了，对应用例删掉” | 按 PARSING-RULES 识别废弃用例（整条废弃→删除清单，部分步骤→修改），走 Phase 5.8 确认后删除 |
 | 补充场景 | “还缺并发场景” | 增补用例 + 更新文件 + 记录常见遗漏 |
 | 修改术语 | “这里应该叫 XXX” | 修改用例 + 询问是否写入术语表 |
 | 调整步骤 | “步骤太细了” | 修改用例 + 询问是否记住粒度偏好 |
@@ -552,6 +682,22 @@ python scripts/ms.py api batch-create <json-file>
 
 ---
 
+## Workflow: 构建项目知识库（独立流程）
+
+> 触发：用户说"构建项目知识库"、"提炼知识库"、"更新知识库"。纯本地操作，不访问平台 API。
+> 完整规范（卡片模板/蒸馏规则/索引 Schema）见 [KNOWLEDGE-BASE.md](references/KNOWLEDGE-BASE.md)。
+
+把需求点（各版本 requirements）+ 全量用例（case-baseline）蒸馏为模块知识卡片，沉淀到 `.memory/knowledge/`：
+
+1. **K1 聚合**：`python scripts/knowledge_build.py [--project-id <id>]` → 产出 `aggregate.json`（模块分组/用例统计/需求来源清单）+ `knowledge-index.json` 骨架；前置需已有基线（没有先走 Phase 1.5）。展示规模与待蒸馏/过期卡片数
+2. **K2 逐模块蒸馏**：读聚合中间件 + 需求来源**原文**，按卡片模板写 `.memory/knowledge/<cardFile>`（功能清单/需求点/业务规则/需求↔caseId 追溯/覆盖缺口/术语坑点/更新记录）；每批 ≤ 5 个模块；更新场景仅蒸馏 stale 模块
+3. **K3 【检查点】知识审查**：展示卡片摘要（模块|功能数|需求点数|缺口数），用户审查确认；用户直接编辑卡片后以其版本为准
+4. **K4 标记生效**：`python scripts/knowledge_build.py --mark-distilled "<模块key>"`；仅 `distilled` 卡片会被 Phase 2 加载参考
+
+蒸馏硬性约束：只从原料提炼不编造；需求点必引版本/文件、追溯必引基线 caseId；废弃功能留痕；确认前不生效。
+
+---
+
 ## 输出格式
 
 ### 测试用例 JSON
@@ -567,10 +713,12 @@ python scripts/ms.py api batch-create <json-file>
 | `步骤` | ✅ | `[{"操作": "1. ...", "预期": "1. ..."}]` |
 | `备注` | ❌ | 纯文本，脚本渲染为 `rc:` 子节点 |
 | `标签` | ✅ | 测试端标识，如 `PC`、`APP`；纯文本（逗号分隔）或数组，脚本渲染为 `tag:` 子节点 |
+| `变更类型` | ✅ | `新增`/`修改`（基线对比结果；复用用例不输出） |
+| `平台用例ID` | 修改必填 | 基线 `caseId`，脚本渲染为 `id:` 子节点；新增留空 |
 
 **模块分组规则**：末级目录按**功能区域**归类（列表、新增、编辑、详情、删除、导出、导入、权限），不以单个功能点命名。
 
-**前缀约定**：`tc:`/`pc:`/`rc:`/`tag:` 是 XMind 渲染前缀，由 `generate_xmind.py` 统一添加，**JSON 字段值一律填纯文本**。若误带前缀，`generate_xmind.py`、`convert_format.py` 与 `xmind_to_ms.py` 会幂等剥离（兼容大小写与全角冒号）并在 stderr 告警，不会渲染出 `pc: pc: xxx`。
+**前缀约定**：`tc:`/`pc:`/`rc:`/`tag:`/`id:` 是 XMind 渲染前缀，由 `generate_xmind.py` 统一添加，**JSON 字段值一律填纯文本**。若误带前缀，`generate_xmind.py`、`convert_format.py` 与 `xmind_to_ms.py` 会幂等剥离（兼容大小写与全角冒号）并在 stderr 告警，不会渲染出 `pc: pc: xxx`。
 
 ### 测试用例 XMind
 
@@ -580,6 +728,7 @@ python scripts/ms.py api batch-create <json-file>
 根节点（项目名称）
   └── 模块（最多8层）
         └── tc-P1: 用例标题
+              ├── id: 平台用例ID（仅修改用例）
               ├── pc: 前置条件（非必填）
               ├── 步骤1
               │     └── 预期结果1
@@ -596,6 +745,13 @@ python scripts/ms.py api batch-create <json-file>
 python scripts/xmind_to_md.py <version>/requirements/需求功能点.xmind
 ```
 
+### 拉取项目全量用例基线
+```bash
+python scripts/ms_case_pull.py <projectId> --version <version>
+python scripts/ms_case_pull.py <projectId> --version <version> --module <模块名>   # 仅相关模块
+python scripts/memory_manager.py --action read-baseline --project . --project-id <projectId>
+```
+
 ### 生成 XMind
 ```bash
 python scripts/generate_xmind.py \
@@ -607,15 +763,30 @@ python scripts/generate_xmind.py \
 ### 格式转换 + 上传 + 关联需求
 ```bash
 python scripts/xmind_to_ms.py <version>/test-docs/testcases_<时间戳>.xmind <version>/docs/tmp/tmp_import.json
+python scripts/ms_case_import.py <projectId> --probe-update <caseId>   # 修改回写前验证更新接口（可选）
 python scripts/ms_case_import.py <projectId> <templateId> <version>/docs/tmp/tmp_import.json
 python scripts/ms_auto_upload.py --mark-uploaded <version>/docs/tmp/cases_<时间戳>.json
 python scripts/ms_demand_create.py <projectId> <版本号> --case-ids-file <version>/docs/tmp/tmp_import_case_ids.json
+```
+
+### 废弃用例删除（先 dry-run 核对，用户确认后才 --yes）
+```bash
+python scripts/ms_case_delete.py <projectId> <version>/docs/tmp/deprecated_cases_<时间戳>.json          # dry-run 预览
+python scripts/ms_case_delete.py <projectId> <version>/docs/tmp/deprecated_cases_<时间戳>.json --yes    # 确认后执行
+python scripts/ms.py functional-case delete <caseId>                                                    # 单条手动删除
 ```
 
 ### 管理记忆
 ```bash
 python scripts/memory_manager.py --action init --project .
 python scripts/memory_manager.py --action add-record --project . --data '{...}'
+```
+
+### 项目知识库（聚合 → 蒸馏 → 确认标记）
+```bash
+python scripts/knowledge_build.py [--project-id <id>] [--versions <v1,v2>]   # K1 聚合
+python scripts/knowledge_build.py --show                                    # 索引概要
+python scripts/knowledge_build.py --mark-distilled "<模块路径key>"           # K4 用户确认后标记
 ```
 
 ### 字段前缀规范化（共享模块）
@@ -658,11 +829,31 @@ MEGA_DEFAULT_VERSION_ID=     # 默认版本 ID
 ### 质量底线
 - 所有用例必须关联需求ID，不允许悬空用例
 - 所有用例必须标记至少 1 种设计方法
-- JSON 字段值不得自带 `tc:`/`pc:`/`rc:`/`tag:` 语义前缀（脚本会剥离并告警）
+- JSON 字段值不得自带 `tc:`/`pc:`/`rc:`/`tag:`/`id:` 语义前缀（脚本会剥离并告警）
 - P1: 10-15%, P2: 30-40%，P3 补足剩余，P4 ≤ 20%
 - 覆盖率 ≥ 95%
 - 不凭空编造需求中不存在的场景
 - 不同设计方法产生的语义重复用例必须合并
+
+### 基线与增量
+- 生成前必须执行 Phase 1.5 拉取项目全量基线（除非用户同意降级为全部新增）
+- 只输出并回写“新增+修改”增量；复用/不变用例不重复上传
+- 修改用例必须携带平台 `caseId`；update 前先读详情合并保留其它字段，避免整条覆盖丢字段
+- 更新接口不可用时回退“修改清单”（`*_pending_updates.json`）供手动处理，新增不受影响
+- 拉基线与上传必须是同一项目；更换项目须重新拉基线
+- 版本需求只关联本次上传的增量用例（新增+修改）；最新全量用例在平台用例列表查看，不重复进需求
+
+### 废弃用例删除
+- 仅当需求**明确声明移除**功能时才识别废弃；“需求没提到”不得推断为删除
+- 整条验证目标失效 → 删除候选；仅部分步骤/预期失效 → 走修改（删步骤重编号，携 caseId 回写）；无法判定 → 询问用户
+- 删除候选必须携基线真实 `caseId` + 需求原文依据，写入独立删除清单，不进 JSON/XMind 生成管线
+- **先识别、用户确认后再删除**：Phase 5.8 逐条展示并经 AskUserQuestion 确认；`ms_case_delete.py` 默认 dry-run，仅确认后传 `--yes`
+- 删除遇失败即熔断，剩余转 `*_pending_deletes.json`；删除成功后同步 `.memory/case-baseline.json`
+
+### 项目知识库
+- 脚本只做结构聚合，语义蒸馏由 AI 按 KNOWLEDGE-BASE.md 完成；卡片经用户审查确认（K3）后才标记生效
+- 卡片内容只从需求原文与基线提炼，不编造；需求点必引版本/文件，追溯必引基线真实 caseId
+- Phase 2 仅加载 `distilled` 卡片；`stale` 卡片参考时提示更新；用户手动编辑的卡片不得覆盖
 
 ### 标签规则
 - 需求有显式平台声明时直接读取，无需询问
@@ -676,7 +867,7 @@ MEGA_DEFAULT_VERSION_ID=     # 默认版本 ID
 ### 其他
 - 文件命名中的时间戳必须使用 14 位 `YYYYmmddHHMMSS`
 - 默认输出中文
-- 每次生成均从 Phase 1 重新开始，不得读取 `<version>/docs/tmp/` 中已有的 JSON 文件跳过生成步骤
+- 每次生成均从 Phase 1 重新开始（含 Phase 1.5 拉基线），不得读取 `<version>/docs/tmp/` 中已有的 JSON 文件跳过生成步骤
 
 ### 初始化规则
 - 用户说"初始化"时执行 Phase 0：仅创建 `.env` 和 `.memory/`，不创建用例相关目录
@@ -694,4 +885,5 @@ MEGA_DEFAULT_VERSION_ID=     # 默认版本 ID
 - [PARSING-RULES.md](references/PARSING-RULES.md) - 需求解析规则
 - [MEMORY-SCHEMA.md](references/MEMORY-SCHEMA.md) - 记忆文件结构
 - [LEARNING-RULES.md](references/LEARNING-RULES.md) - 学习规则
+- [KNOWLEDGE-BASE.md](references/KNOWLEDGE-BASE.md) - 项目知识库规范（卡片模板/蒸馏规则/索引）
 - [BUSINESS-RULES.md](references/BUSINESS-RULES.md) - 业务测试规则

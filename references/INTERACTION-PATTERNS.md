@@ -22,13 +22,48 @@
 
 | 检查点 | 阶段 | 行为 |
 |--------|------|------|
+| 基线拉取确认 | Phase 1.5 | 确定项目，确认拉取全量用例做基线 |
 | 解析确认 | Phase 2.5 | 摘要+问题时询问 |
 | 歧义处理 | Phase 2.6 | 仅关键歧义 |
-| 生成预览 | Phase 2.8 | 统计数据 |
+| 生成预览 | Phase 2.8 | 新增/修改/复用统计 + 废弃候选数 |
+| 需求关联确认 | Phase 5.7 | 询问是否创建版本同名需求并关联本次增量用例 |
+| 废弃用例删除确认 | Phase 5.8 | 逐条展示删除候选，用户确认后才执行删除 |
+| 知识审查 | K3 | 知识卡片摘要展示，用户确认后才标记生效 |
 
 ---
 
 ## 问题模板
+
+### 0. 检查点0：基线拉取确认
+
+**触发条件**：Phase 1 读取需求后、Phase 2 解析前
+
+**显示内容**：
+```markdown
+## 拉取项目全量用例基线
+
+将拉取项目「{project_name}」(ID: {project_id}) 的全量功能用例作为基线，
+用于对比当前需求点，增量生成“新增/修改”用例。
+```
+
+**AskUserQuestion 配置**：
+```yaml
+questions:
+  - question: "是否拉取该项目全量用例做基线？"
+    header: "基线拉取"
+    multiSelect: false
+    options:
+      - label: "拉取全量"
+        description: "拉取项目全部功能用例做对比基线"
+      - label: "仅相关模块"
+        description: "指定模块名，只拉相关用例（更快）"
+      - label: "跳过基线"
+        description: "降级：全部按新增生成，不产出修改"
+```
+
+**后续处理**：确认后用 `ms_case_pull.py` 拉取并沉淀 `.memory/case-baseline.json`；跳过则全部按新增。
+
+---
 
 ### 1. 偏好设置（首次运行）
 
@@ -141,10 +176,13 @@ questions:
 ```markdown
 ## 生成预览
 
-将生成 **{total_cases}** 条用例：
+将生成 **{total_cases}** 条用例（新增 {add_count} + 修改 {modify_count}）| 复用 {reuse_count} 条不变：
 P1:{P1} | P2:{P2} | P3:{P3} | P4:{P4}
 
-覆盖率: {coverage_rate}%
+覆盖率: {coverage_rate}%（复用/修改/新增均计入）
+
+{仅有废弃候选时}
+废弃用例候选 {deprecated_count} 条（需求删除功能所致，Phase 5.8 逐条确认后才删除）
 ```
 
 **AskUserQuestion 配置**（仅分布异常时）：
@@ -159,6 +197,74 @@ questions:
       - label: "保持当前分布"
         description: "不做调整，继续生成"
 ```
+
+---
+
+### 5. 检查点：需求关联确认（Phase 5.7）
+
+**触发条件**：上传完成后（跳过上传时不触发）
+
+**显示内容**：
+```markdown
+## 创建版本需求并关联用例
+
+已上传 {upload_count} 条用例（新增 {add_count} + 修改 {modify_count}），用例ID已记录到 tmp_import_case_ids.json
+
+创建版本同名需求「{version}」并关联这些用例？
+```
+
+**AskUserQuestion 配置**：
+```yaml
+questions:
+  - question: "是否创建版本同名需求并关联本次增量用例？"
+    header: "需求关联"
+    multiSelect: false
+    options:
+      - label: "创建并关联"
+        description: "ms_demand_create.py --case-ids-file，关联本次新增+修改用例"
+      - label: "跳过"
+        description: "不创建需求，用例已上传到项目用例库"
+```
+
+**后续处理**：确认后执行 `ms_demand_create.py <projectId> <version> --case-ids-file <version>/docs/tmp/tmp_import_case_ids.json`（不做名称查重）；成功展示需求ID与关联用例数，失败展示错误并询问处理方式。需求只关联本次增量用例（新增+修改）；最新全量用例在平台用例列表查看。
+
+---
+
+### 6. 检查点：废弃用例删除确认（Phase 5.8）
+
+**触发条件**：Phase 2 识别出删除候选（需求明确声明移除功能），且已完成 dry-run 核对
+
+**显示内容**：
+```markdown
+## 废弃用例删除确认
+
+需求声明移除了「{removed_feature}」，识别到 {deprecated_count} 条废弃用例（整条验证目标已失效）：
+
+| # | 用例标题 | caseId | 模块 | 需求依据 |
+|---|---------|--------|------|---------|
+| 1 | {platform_title} | {caseId} | {module_path} | {requirement_evidence} |
+
+另有 {partial_count} 条用例仅部分步骤涉及被删功能，已按“修改”处理（随增量回写，不删除）。
+
+⚠️ 删除不可恢复，目标项目「{project_name}」(ID: {project_id})。
+```
+
+**AskUserQuestion 配置**（硬性门禁，不得跳过）：
+```yaml
+questions:
+  - question: "是否删除以上 {deprecated_count} 条废弃用例？"
+    header: "废弃删除"
+    multiSelect: false
+    options:
+      - label: "全部删除"
+        description: "确认后执行 ms_case_delete.py --yes"
+      - label: "部分删除"
+        description: "告知保留哪几条，其余删除"
+      - label: "全部保留"
+        description: "不删除，仅保留清单供后续手动处理"
+```
+
+**后续处理**：仅在用户确认后执行删除；部分删除时先从清单剔除保留条目再执行；对废弃判定有异议时回到 Phase 2 重新判定（整条废弃→删除 / 部分步骤→修改）。无删除候选时不触发本检查点。
 
 ---
 

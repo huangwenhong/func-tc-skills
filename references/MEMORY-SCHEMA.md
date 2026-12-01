@@ -10,7 +10,9 @@
 ├── terminology.json          # 领域术语库（自动学习 + 手动添加）
 ├── generation-history.json   # 生成历史（质量趋势分析）
 ├── user-preferences.json     # 用户偏好（自动记忆）
-└── ambiguity-decisions.json  # 歧义决策记录（避免重复询问）
+├── ambiguity-decisions.json  # 歧义决策记录（避免重复询问）
+├── case-baseline.json        # 项目全量用例基线（增量对比参照，跨版本共享）
+└── knowledge/                # 项目知识库（模块卡片+索引，见 KNOWLEDGE-BASE.md）
 ```
 
 ## 各文件 Schema
@@ -134,6 +136,62 @@
 - 每次歧义决策自动存入
 - 后续遇到相似歧义时自动复用历史决策
 
+### case-baseline.json
+
+项目全量用例基线（增量对比的参照），由 `ms_case_pull.py` 拉取平台全量用例后按 projectId 刷新，跨版本共享。后续生成参考历史用例，对比产出新增/修改。
+
+```json
+{
+  "projects": {
+    "<projectId>": {
+      "pulledAt": "ISO datetime",
+      "total": 128,
+      "cases": [
+        {
+          "caseId": "910052030439424",
+          "module": ["登录", "编辑"],
+          "title": "输入已注册手机号提示重复",
+          "level": "P1",
+          "precondition": "",
+          "steps": ["输入已注册手机号"],
+          "expected": ["提示该手机号已注册"],
+          "remark": "",
+          "tags": ["PC"]
+        }
+      ]
+    }
+  }
+}
+```
+
+**字段说明**：
+| 字段 | 说明 |
+|------|------|
+| `projects.<projectId>` | 按平台项目隔离的基线 |
+| `pulledAt` | 最近一次拉取时间 |
+| `total` | 基线用例总数 |
+| `cases[]` | 归一化用例，与 MS 导入格式同构 + `caseId`（平台用例ID）|
+| `level` | 平台等级 P0-P3 |
+
+**自学习规则**：
+- 每次生成前（Phase 1.5）确认拉取全量基线并刷新本文件
+- 解析需求时按相关模块 narrowing 基线，对比分类新增/修改/复用
+- 修改用例携带 `caseId`，上传走 update；新增走 add
+- 大项目用紧凑索引 `baseline_index_<ts>.json` 辅助匹配，避免全量刷屏
+
+### knowledge/（项目知识库）
+
+需求点 + 全量用例蒸馏出的模块知识卡片，完整 Schema 与蒸馏规则见 [KNOWLEDGE-BASE.md](KNOWLEDGE-BASE.md)。
+
+```
+knowledge/
+├── aggregate.json         # 结构聚合中间件（knowledge_build.py 重建）
+├── knowledge-index.json   # 模块索引：cardFile/status(pending|distilled)/stale
+└── <模块卡片>.md           # AI 蒸馏 + 用户确认后的权威知识
+```
+
+**规则**：脚本只聚合不蒸馏；卡片经用户审查（K3）后 `--mark-distilled` 才生效；Phase 2 仅加载 `distilled` 卡片；基线更新后旧卡片标 `stale`。
+
 ---
 
 ## 记忆更新规则
@@ -141,10 +199,14 @@
 | 时机 | 更新操作 | 脚本调用 |
 |------|---------|---------|
 | 首次使用 | 创建所有文件 | `memory_manager.py --action init` |
+| 拉取基线 | 刷新项目全量用例基线 | `ms_case_pull.py <projectId> --version <version>` |
+| 读取基线 | 查看项目基线概要/详情 | `memory_manager.py --action read-baseline --project-id <projectId>` |
 | 解析需求 | 提取新术语 | `memory_manager.py --action update --type terminology` |
 | 处理歧义 | 记录决策 | `memory_manager.py --action add-ambiguity` |
 | 生成完成 | 写入历史 | `memory_manager.py --action add-record --data '{...}'` |
 | 用户反馈 | 更新偏好 | `memory_manager.py --action set-pref` |
+| 构建/更新知识库 | 聚合基线+需求来源 | `knowledge_build.py [--project-id <id>]` |
+| 知识卡片确认 | 标记模块蒸馏完成 | `knowledge_build.py --mark-distilled "<模块key>"` |
 | 用户要求 | 清除所有 | `memory_manager.py --action clear` |
 
 ## 使用示例

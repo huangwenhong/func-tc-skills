@@ -50,6 +50,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+# Windows GBK 控制台兼容：⚠ 等字符无法编码时替换输出，避免 UnicodeEncodeError 中断
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors='replace')
+    except (AttributeError, ValueError):
+        pass
+
 # Resolve data paths relative to the current working directory (project root),
 # so each project keeps its own version dirs and upload caches.
 PROJECT_DIR = Path.cwd()
