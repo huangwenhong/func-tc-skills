@@ -31,13 +31,8 @@ SK = os.environ.get('MEGA_SECRET_KEY', '')
 PROJECT_ID = '910017670701056'
 
 def signature():
-    plain = f"{AK}|{uuid.uuid4()}|{int(time.time()*1000)}"
-    p = subprocess.run([
-        'openssl', 'enc', '-aes-128-cbc',
-        '-K', SK.encode().hex(), '-iv', AK.encode().hex(),
-        '-base64', '-A', '-nosalt'
-    ], input=plain.encode(), capture_output=True, check=True)
-    return p.stdout.decode().strip()
+    from mega_sign import mega_signature
+    return mega_signature(AK, SK)
 
 def request_json(method, path, body=None):
     data = None if body is None else json.dumps(body, ensure_ascii=False).encode('utf-8')

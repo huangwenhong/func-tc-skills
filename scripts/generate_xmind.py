@@ -12,11 +12,12 @@ XMind 测试用例生成器
                       ├── id: 平台用例ID（仅“修改”用例携带）
                       ├── pc: 前置条件（非必填）
                       ├── 步骤1
-                      │     └── 预期结果1
+                      │     ├── 预期结果1（单预期时单节点）
+                      │     └── 预期结果2（多预期时并列子节点）
                       ├── 步骤2
-                      │     └── 预期结果2
+                      │     └── 预期结果
                       ├── rc: 备注（非必填）
-                      └── tag:标签1,标签2（非必填）
+                      └── tag:标签1,标签2（非必填，--no-tags 时不渲染）
 
 输入 JSON 格式：
 [
@@ -26,7 +27,8 @@ XMind 测试用例生成器
     "优先级": "P1",                      // 非必填，P1/P2/P3/P4
     "前置条件": "已登录系统",            // 非必填
     "步骤": [                            // 必填，至少1步
-      {"操作": "步骤描述", "预期": "预期结果"}
+      {"操作": "步骤描述", "预期": "预期结果"}          // 单预期用字符串
+      // {"操作": "...", "预期": ["预期1", "预期2"]}    // 多预期用数组，渲染为并列预期子节点
     ],
     "备注": "备注内容",                  // 非必填
     "标签": "冒烟,登录",                 // 非必填，逗号分隔
@@ -37,7 +39,8 @@ XMind 测试用例生成器
 
 注意：tc:/pc:/rc:/tag: 前缀由本脚本统一添加，JSON 字段值一律填纯文本。
 若字段值误带了同类前缀（如 "前置条件": "pc: 已登录"），脚本会幂等剥离并告警，
-不会渲染成 "pc: pc: 已登录"。
+不会渲染成 "pc: pc: 已登录"。「追溯依据」等未列出字段不渲染任何节点。
+纯 XMind 交付（不上传平台）时可用 --no-tags 不渲染 tag 节点。
 
 依赖：无额外依赖（使用标准库）
 """
@@ -59,6 +62,7 @@ from case_fields import (  # noqa: E402
     PREFIX_TAG,
     PREFIX_TC,
     PREFIX_ID,
+    expected_items,
     find_bad_prefixes,
     normalize_field,
     split_tags,
@@ -145,10 +149,11 @@ def _build_module_path(root_topic: Element, module_path: list) -> Element:
     return current
 
 
-def _build_test_case(parent: Element, case: dict):
+def _build_test_case(parent: Element, case: dict, render_tags: bool = True):
     """在 parent 下构建单条测试用例节点及其子节点
 
     tc/pc/rc/tag 前缀统一在此处添加，字段值中误写的同类前缀会先被幂等剥离。
+    render_tags=False 时不渲染 tag 节点（纯交付模式）。
     """
     title = normalize_field(case, "用例标题")
     if not title:
@@ -173,24 +178,25 @@ def _build_test_case(parent: Element, case: dict):
     if precondition:
         _make_topic(tc_node, f"{PREFIX_PC}: {precondition}")
 
-    # 步骤 + 预期结果（兼容字段别名与字符串写法的步骤）
+    # 步骤 + 预期结果（兼容字段别名与字符串写法的步骤；预期为数组时逐项渲染为并列子节点）
     for step in case.get("步骤") or []:
-        action, expected = step_parts(step)
+        action, _ = step_parts(step)
         if not action:
             continue
         step_node = _make_topic(tc_node, action)
-        if expected:
-            _make_topic(step_node, expected)
+        for e_text in expected_items(step):
+            _make_topic(step_node, e_text)
 
     # rc: 备注（非必填）
     remark = normalize_field(case, "备注")
     if remark:
         _make_topic(tc_node, f"{PREFIX_RC}: {remark}")
 
-    # tag: 标签（非必填），归一化为去重后的逗号分隔
-    tags = split_tags(case.get("标签"))
-    if tags:
-        _make_topic(tc_node, f"{PREFIX_TAG}:" + ",".join(tags))
+    # tag: 标签（非必填），归一化为去重后的逗号分隔；纯交付模式不渲染
+    if render_tags:
+        tags = split_tags(case.get("标签"))
+        if tags:
+            _make_topic(tc_node, f"{PREFIX_TAG}:" + ",".join(tags))
 
 
 def _warn_bad_prefixes(cases: list):
@@ -204,7 +210,7 @@ def _warn_bad_prefixes(cases: list):
             )
 
 
-def build_xmind_content(cases: list, root_title: str = "测试用例") -> bytes:
+def build_xmind_content(cases: list, root_title: str = "测试用例", render_tags: bool = True) -> bytes:
     """构建 content.xml 内容"""
     xmap = Element("xmap-content", attrib={
         "version": "2.0",
@@ -242,7 +248,7 @@ def build_xmind_content(cases: list, root_title: str = "测试用例") -> bytes:
         else:
             parent = _build_module_path(root_topic, module_path)
 
-        _build_test_case(parent, case)
+        _build_test_case(parent, case, render_tags=render_tags)
 
     _indent(xmap)
     return ET.tostring(xmap, encoding="unicode", xml_declaration=False).encode("utf-8")
@@ -265,9 +271,9 @@ def build_manifest() -> bytes:
     return ET.tostring(manifest, encoding="unicode").encode("utf-8")
 
 
-def generate_xmind(cases: list, output_path: str, root_title: str = "测试用例"):
+def generate_xmind(cases: list, output_path: str, root_title: str = "测试用例", render_tags: bool = True):
     """生成 .xmind 文件（ZIP 格式）"""
-    content_xml = build_xmind_content(cases, root_title)
+    content_xml = build_xmind_content(cases, root_title, render_tags=render_tags)
     manifest_xml = build_manifest()
 
     with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -284,7 +290,8 @@ def main():
     parser.add_argument("-o", "--output", required=True, help="输出 .xmind 文件路径")
     parser.add_argument("-d", "--data", help="JSON 格式测试用例数据（字符串）")
     parser.add_argument("-f", "--file", help="JSON 文件路径")
-    parser.add_argument("--title", default="测试用例", help="根节点标题（默认：测试用例）")
+    parser.add_argument("--title", default="测试用例", help="根节点标题（默认：测试用例，交付时须等于文件名）")
+    parser.add_argument("--no-tags", action="store_true", help="不渲染 tag 节点（纯 XMind 交付、不上传平台时使用）")
     args = parser.parse_args()
 
     try:
@@ -299,7 +306,7 @@ def main():
         if not isinstance(cases, list):
             raise ValueError("输入数据必须是 JSON 数组")
 
-        generate_xmind(cases, args.output, args.title)
+        generate_xmind(cases, args.output, args.title, render_tags=not args.no_tags)
 
     except json.JSONDecodeError as e:
         print(f"JSON 解析错误: {e}", file=sys.stderr)

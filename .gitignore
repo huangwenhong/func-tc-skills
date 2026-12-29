@@ -24,3 +24,6 @@ test-docs/
 
 # Token 缓存
 .token_cache
+
+# 历史需求存档（整合自 generate-test-cases，仅根目录扁平目录，体积大不入库；版本目录 <version>/requirements/ 不受影响）
+/requirements/

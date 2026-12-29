@@ -33,14 +33,8 @@ def die(msg: str):
 
 
 def signature() -> str:
-    plain = f"{ACCESS_KEY}|{uuid.uuid4()}|{int(time.time() * 1000)}"
-    proc = subprocess.run([
-        'openssl', 'enc', '-aes-128-cbc',
-        '-K', SECRET_KEY.encode('utf-8').hex(),
-        '-iv', ACCESS_KEY.encode('utf-8').hex(),
-        '-base64', '-A', '-nosalt'
-    ], input=plain.encode('utf-8'), capture_output=True, check=True)
-    return proc.stdout.decode('utf-8').strip()
+    from mega_sign import mega_signature
+    return mega_signature(ACCESS_KEY, SECRET_KEY)
 
 
 def headers():

@@ -167,6 +167,8 @@ STEP_EXPECTED_KEYS = ('预期', '预期结果', 'expected', 'result')
 def step_parts(step):
     """从步骤取 (操作, 预期)，兼容字段别名与直接写成字符串的步骤
 
+    多预期（数组）会被逗号连接为单文本；需逐项保留时改用 expected_items。
+
     >>> step_parts({'操作': '1. 点击', '预期': '1. 提交成功'})
     ('1. 点击', '1. 提交成功')
     >>> step_parts('点击提交')
@@ -175,6 +177,31 @@ def step_parts(step):
     if not isinstance(step, dict):
         return _to_text(step), ''
     return _first_value(step, STEP_ACTION_KEYS), _first_value(step, STEP_EXPECTED_KEYS)
+
+
+def expected_items(step) -> list:
+    """取步骤的预期结果列表：单预期返回单元素列表，多预期（数组）逐项返回。
+
+    供 generate_xmind 把多预期渲染为同一操作下并列的预期子节点，
+    转换脚本（convert_format / xmind_to_ms）则用换行合并，不丢失校验点。
+
+    >>> expected_items({'操作': '点击保存', '预期': '弹出提示保存成功'})
+    ['弹出提示保存成功']
+    >>> expected_items({'操作': '点击保存', '预期': ['提示保存成功', '列表新增1条']})
+    ['提示保存成功', '列表新增1条']
+    >>> expected_items('点击提交')
+    []
+    """
+    if not isinstance(step, dict):
+        return []
+    for key in STEP_EXPECTED_KEYS:
+        value = step.get(key)
+        if value:
+            if isinstance(value, (list, tuple)):
+                return [_to_text(v) for v in value if _to_text(v)]
+            text = _to_text(value)
+            return [text] if text else []
+    return []
 
 
 def _first_value(obj: dict, keys) -> str:

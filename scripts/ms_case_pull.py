@@ -21,7 +21,7 @@
   python ms_case_pull.py <projectId> --module 登录            # 只拉相关模块
   python ms_case_pull.py <projectId> --no-detail              # 仅列表（快速模式，无步骤）
 
-依赖：python3、openssl（签名）。缺 .env 配置时报错退出。
+依赖：python3、pycryptodome（签名，缺失时回退 openssl）。缺 .env 配置时报错退出。
 """
 
 import argparse
@@ -93,13 +93,8 @@ def check_env():
 
 
 def signature():
-    plain = f"{AK}|{uuid.uuid4()}|{int(time.time() * 1000)}"
-    p = subprocess.run([
-        'openssl', 'enc', '-aes-128-cbc',
-        '-K', SK.encode().hex(), '-iv', AK.encode().hex(),
-        '-base64', '-A', '-nosalt'
-    ], input=plain.encode(), capture_output=True, check=True)
-    return p.stdout.decode().strip()
+    from mega_sign import mega_signature
+    return mega_signature(AK, SK)
 
 
 def request_json(method, path, body=None):

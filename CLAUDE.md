@@ -12,8 +12,8 @@ This is a unified test management skill for AI-driven test case generation and M
 | `scripts/` | 所有工具脚本（生成、上传、查询、转换） |
 | `references/` | 规范文档（测试设计方法、业务规则、学习规则等） |
 | `.memory/` | 持久化记忆（术语库、生成历史、用户偏好），位于项目根目录 |
-| `requirements/` | 需求文档输入（.md + 图片），位于 `<version>/` |
-| `test-docs/` | XMind 用例输出，位于 `<version>/` |
+| `requirements/` | 需求文档输入（.md + 图片），位于 `<version>/`；根目录另有整合自 generate-test-cases 的历史需求存档（只读参考，不入库） |
+| `test-docs/` | XMind 交付物归档，位于项目根 `test-docs/<年份>/<两位数月份>/`（按生成日期）；历史交付物已按此结构归档，旧 `<version>/test-docs/` 只读参考 |
 | `docs/tmp/` | 中间 JSON 文件（自动生成），位于 `<version>/` |
 
 ## Key Facts
@@ -22,7 +22,16 @@ This is a unified test management skill for AI-driven test case generation and M
 - **无额外依赖**：`generate_xmind.py`、`xmind_to_ms.py` 使用标准库。`generate_excel.py` 需要 `openpyxl`。
 - 基线增量工作流：读取需求 → 确认拉取项目全量用例基线（Phase 1.5）→ 解析+对比分类（新增/修改/复用，需求明确删功能时反向识别废弃用例）→ 质量门禁 → 生成 JSON + XMind → 解析 XMind 为 MS 格式 → 新增 add/修改 update 回写 → 创建版本同名需求并关联本次增量用例（Phase 5.7）→ 废弃用例经用户确认后 delete（Phase 5.8）
 - 4 种测试设计方法：EP（等价类）、BVA（边界值）、ST（场景法）、EG（错误推测）
+- 检查点引擎（`references/CHECKPOINT-ENGINE.md`）：事实与猜测分离、按用户目标链路排风险拆 A/B/C 批次（映射 P1/P2/P3）、C01-C14 覆盖查漏；注意与 requirement-test-design Skill 的 C01-C14 编号不同，不可混用
 - 时间戳格式：14 位 `YYYYmmddHHMMSS`
+
+### 交付约定（整合自 generate-test-cases）
+- 默认直出 XMind，不生成中间五要素表格/"测试设计.md"；五表仅用户显式要求时输出
+- 交付物命名：基础名（项目简称+版本号+优化主题）+后缀，无空格无括号；XMind 根节点名=文件名
+- 模块 1:1 映射需求文档章节标题（惯例≤4层），禁用"列表/新增/详情"等通用分类；易单来项目以任务信息表 CSV「缺陷分类」列兜底校验
+- 文本风格：标题简洁直白不带"功能测试：验证"前缀；pc 保留 1、2、3 编号；步骤祈使句不加编号；预期可观察、保留精确数值，多预期用字符串数组→同一操作下并列预期子节点（`generate_xmind.py` 已支持，`xmind_to_ms.py`/`convert_format.py` 解析时换行合并）
+- 技术追溯内容（需求§/SC-xxx/[待确认]等）仅存 JSON「追溯依据」字段，不渲染任何 XMind 节点；纯交付用 `--no-tags` 不渲染 tag，备注留空不产生 rc
+- 用例结构化四大原则：层级严格映射/相似用例整合/连贯步骤合并/标签1:1绑定（见 SKILL.md）
 
 ### Mega 集成
 - **依赖**：`python3`、`openssl`、`curl`

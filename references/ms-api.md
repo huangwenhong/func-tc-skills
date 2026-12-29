@@ -143,6 +143,7 @@ references/ai-api-bundle-prompt.md
 - `POST /case/demand/page` — 需求分页列表（支持 `keyword / projectId / organizationId`）
 - `GET /case/demand/detail/{id}` — 需求详情
 - `POST /case/demand/detail/page` — 需求关联的用例分页列表（必传 `demandId`）
+- `POST /case/demand/associate` — 给已存在需求追加/更新关联用例（2026-12-29 实测可用）：传 `demandId`、`projectId` 以及与 add 同构的 `demandAssociateCaseRequest`；`selectIds` 传**关联后的完整用例ID列表**（实测覆盖语义：68 旧 + 2 新 = 70 条，返回 `code=100200`，回读需求 `caseCount=70`）
 - `POST /case/demand/add` — 创建需求并关联用例，传参结构：
 
 ```json

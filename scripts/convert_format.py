@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from case_fields import (  # noqa: E402
     PREFIX_ID,
     convert_priority,
+    expected_items,
     find_bad_prefixes,
     normalize_field,
     parse_tags,
@@ -42,9 +43,10 @@ def convert(source_path, output_path):
             print(f'warning: 第 {i} 条用例「{title}」的「{field}」字段值带了 {prefix} 前缀，已自动剥离',
                   file=sys.stderr)
 
-        parts = [step_parts(s) for s in (case.get('步骤') or [])]
-        steps = [strip_num(action) for action, _ in parts]
-        expected = [strip_num(exp) for _, exp in parts]
+        raw_steps = case.get('步骤') or []
+        steps = [strip_num(step_parts(s)[0]) for s in raw_steps]
+        # 多预期（数组）逐项用换行合并，与 xmind_to_ms 解析并列预期子节点的口径一致
+        expected = ['\n'.join(strip_num(e) for e in expected_items(s)) for s in raw_steps]
         case_id = strip_prefix(case.get('平台用例ID') or case.get('caseId'), PREFIX_ID)
         results.append({
             'id': f'TC{i:03d}',

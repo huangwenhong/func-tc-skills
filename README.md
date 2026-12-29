@@ -9,8 +9,11 @@
 - **质量内建**：覆盖率验证 + 优先级分布检查 + 自检门禁
 - **自主学习**：持久化记忆，越用越准
 - **知识沉淀**：需求点 + 全量用例蒸馏为模块知识卡片，用户确认后供生成复用
+- **检查点引擎**：事实与猜测分离、按用户目标链路排风险拆 A/B/C 批次、C01-C14 覆盖方向查漏
 - **平台集成**：自动上传用例到 Mega，支持查询/评审/缺陷关联
 - **图片识别**：支持 UI 设计稿、原型图、流程图等图片需求
+
+> **整合说明**：本仓库已整合 generate-test-cases Skill——保留其检查点引擎、用例结构化四大原则、交付物命名规范与 XMind 直出交付约定（详见 SKILL.md），并迁入历史 `.memory/`、`requirements/`、`test-docs/` 资产与 `tmp/cases_*.json` 用例源数据；需求输入与中间产物仍按版本目录隔离，XMind 交付物统一归档到根目录 `test-docs/<年份>/<两位数月份>/`。**generate-test-cases(1) 已彻底废弃，本仓库为用例生成/维护/校验的唯一工作目录。**
 
 ---
 
@@ -42,9 +45,10 @@
 ```
 v2.3.6/
 ├── requirements/     ← 将需求文档和图片放入这里
-├── test-docs/        ← 用例输出
 └── docs/tmp/         ← 中间文件 + 临时文件
 ```
+
+XMind 交付物输出到项目根 `test-docs/<年份>/<两位数月份>/`（按生成日期，如 `test-docs/2026/12/`）。
 
 将需求内容写入 `<version>/requirements/` 目录（支持多个 `.md` 文件 + 图片）：
 
@@ -74,7 +78,7 @@ requirements/
 
 ### 第三步：获取结果
 
-- **XMind 文件**：`<version>/test-docs/testcases_<时间戳>.xmind`
+- **XMind 文件**：`test-docs/<年份>/<两位数月份>/<交付物命名>.xmind`（基础名+测试用例，根节点名=文件名；纯交付加 `--no-tags`）
 - **JSON 文件**：`<version>/docs/tmp/cases_<时间戳>.json`
 
 ### 第四步：上传到 Mega
@@ -92,10 +96,10 @@ requirements/
 本工具可作为全局 skill 服务多个项目，目录分三层：
 
 - **Skill 目录**（逻辑，全局共享）：`SKILL.md`、`scripts/`、`references/`
-- **项目根目录**（跨版本共享）：`.memory/`、`.env`
-- **版本目录**（按版本隔离）：`<version>/requirements/`、`<version>/test-docs/`、`<version>/docs/tmp/`、`<version>/.upload_cache.json`
+- **项目根目录**（跨版本共享）：`.memory/`、`.env`、`test-docs/`（交付物归档，按年份/月份）
+- **版本目录**（按版本隔离）：`<version>/requirements/`、`<version>/docs/tmp/`、`<version>/.upload_cache.json`
 
-即：项目经验和 API 配置跨版本共享，每个版本的用例、需求、中间文件独立存放。
+即：项目经验、API 配置与交付物归档跨版本共享，每个版本的需求、中间文件独立存放。
 
 完整结构示例：
 
@@ -103,9 +107,10 @@ requirements/
 项目根目录/
 ├── .env                   ← Mega API 配置
 ├── .memory/               ← 项目经验（跨版本共享）
+├── test-docs/             ← 交付物归档（按年份/月份）
+│   └── 2026/12/           ← <年份>/<两位数月份>
 ├── v2.3.6/                ← 版本目录
 │   ├── requirements/      ← 需求文档 + 图片
-│   ├── test-docs/         ← XMind 用例输出
 │   ├── docs/tmp/          ← 中间文件 + 格式转换临时文件
 │   └── .upload_cache.json ← 上传缓存
 └── v2.4.0/                ← 另一个版本
@@ -254,7 +259,7 @@ python scripts/ms_auto_upload.py --file cases_20260609160000.json
 python scripts/ms_auto_upload.py --file v2.3.6/docs/tmp/cases_20260609160000.json
 
 # 以 XMind 用例文档为准解析为 Mega 导入格式（编写完用例后执行）
-python scripts/xmind_to_ms.py <version>/test-docs/testcases_<时间戳>.xmind <version>/docs/tmp/tmp_import.json
+python scripts/xmind_to_ms.py test-docs/<年份>/<月份>/<交付物命名>.xmind <version>/docs/tmp/tmp_import.json
 
 # 修改回写前验证更新接口（可选）
 python scripts/ms_case_import.py <projectId> --probe-update <caseId>

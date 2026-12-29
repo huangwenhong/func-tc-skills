@@ -14,9 +14,10 @@ XMind 结构（generate_xmind.py 生成，也兼容用户在 XMind 中手工调�
                 ├── id: 平台用例ID（仅“修改”用例携带）
                 ├── pc: 前置条件（非必填）
                 ├── 步骤1
-                │     └── 预期结果1
+                │     ├── 预期结果1（单预期时单节点）
+                │     └── 预期结果2（多预期时并列子节点，解析时换行合并）
                 ├── 步骤2
-                │     └── 预期结果2
+                │     └── 预期结果
                 ├── rc: 备注（非必填）
                 └── tag:标签1,标签2（非必填）
 
@@ -79,10 +80,13 @@ def _build_case(tc_node: dict, module_path: list) -> dict:
         elif has_prefix(child_title, PREFIX_ID):
             case_id = strip_prefix(child_title, PREFIX_ID)
         else:
-            # 普通子节点视为步骤，其首个子节点为对应预期结果
+            # 普通子节点视为步骤，其子节点为对应预期结果；
+            # 并列多个预期子节点时按顺序用换行合并，不丢失校验点
             steps.append(strip_num(child_title))
             kids = child.get('children', [])
-            expected.append(strip_num(kids[0].get('title', '')) if kids else '')
+            expected.append('\n'.join(
+                strip_num(k.get('title', '')) for k in kids if k.get('title', '')
+            ))
 
     priority = extract_priority(full_title) or _DEFAULT_PRIORITY
     return {
